@@ -17,6 +17,7 @@ import { FormAutofillModule } from './modules/form-autofill/form-autofill.module
 import { UserApplyProfileModule } from './modules/user-apply-profile/user-apply-profile.module';
 import { JobScrapingModule } from './modules/job-scraping/job-scraping.module';
 import { CountriesModule } from './modules/countries/countries.module';
+import { CitiesModule } from './modules/cities/cities.module';
 
 @Module({
   imports: [
@@ -38,6 +39,7 @@ import { CountriesModule } from './modules/countries/countries.module';
     UserApplyProfileModule,
     JobScrapingModule,
     CountriesModule,
+    CitiesModule,
   ],
   controllers: [AppController],
   providers: [AppService],
