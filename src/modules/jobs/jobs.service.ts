@@ -434,4 +434,63 @@ export class JobsService {
     await row.save();
     return this.toResponse(await row.reload());
   }
+
+  /**
+   * Internal intake for background workers (e.g. job-scraping module).
+   * Accepts userId directly — no auth token required.
+   * Does NOT auto-enqueue AI structuring; caller triggers on demand via
+   * POST /jobs/:id/retry-structure to control token cost.
+   */
+  async intakeForUser(
+    userId: number,
+    dto: CreateJobDto,
+  ): Promise<Pick<JobPublicDto, 'id' | 'status'> & { already_existed: boolean }> {
+    const title = this.normalizeRequiredString(dto.title).slice(0, 500);
+    const company = this.normalizeRequiredString(dto.company_name).slice(0, 500);
+    const sourceUrl = this.normalizeOptionalString(dto.source_url);
+
+    // De-dupe: same user + source_url OR case-insensitive title+company.
+    const dedupeOr: unknown[] = [];
+    if (sourceUrl) {
+      dedupeOr.push({ user_id: userId, source_url: sourceUrl });
+    }
+    dedupeOr.push({
+      user_id: userId,
+      [Op.and]: [
+        where(fn('lower', col('title')), title.toLowerCase()),
+        where(fn('lower', col('company_name')), company.toLowerCase()),
+      ],
+    });
+
+    const existing = await this.jobModel.findOne({
+      where: { [Op.or]: dedupeOr } as never,
+      order: [['createdAt', 'DESC']],
+    });
+
+    if (existing) {
+      return { id: existing.id, status: existing.status, already_existed: true };
+    }
+
+    const row = await this.jobModel.create({
+      user_id: userId,
+      title,
+      company_name: company,
+      location: this.normalizeOptionalString(dto.location),
+      work_mode: this.normalizeOptionalString(dto.work_mode),
+      work_time: null,
+      salary: null,
+      source_platform: dto.source_platform,
+      source_url: sourceUrl,
+      description: this.normalizeRequiredString(dto.description).slice(0, 500000),
+      employment_type: this.normalizeOptionalString(dto.employment_type),
+      experience_level: null,
+      skills: this.normalizeSkills(dto.skills),
+      raw_payload: dto.raw_payload ?? null,
+      extracted_metadata: dto.extracted_metadata ?? null,
+      parsed_job: null,
+      error_message: null,
+    } as never);
+
+    return { id: row.id, status: row.status, already_existed: false };
+  }
 }
