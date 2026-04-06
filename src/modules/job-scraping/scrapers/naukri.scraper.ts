@@ -50,6 +50,14 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
   }
 
   async scrape(criteria: ScraperCriteria, _boardTokens: string[]): Promise<RawScrapedJob[]> {
+    // Naukri only lists jobs in India — skip for other countries
+    if (criteria.country && criteria.country.toLowerCase() !== 'india') {
+      this.logger.warn(
+        `Naukri: skipping — only India jobs available (requested country: ${criteria.country})`,
+      );
+      return [];
+    }
+
     const browser = await this.launchBrowser();
     try {
       const ctx  = await this.newContext(browser);
@@ -93,7 +101,8 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
       // ── Step 3: Navigate to search page and scrape DOM ─────────────────────
       const searchUrl = this.buildSearchUrl(criteria);
       this.logger.log(`Naukri DOM → ${searchUrl}`);
-      await page.goto(searchUrl, { waitUntil: 'networkidle', timeout: 35_000 });
+      // domcontentloaded — search page fires analytics forever so networkidle never resolves
+      await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 35_000 });
       await page.evaluate(() => window.scrollTo(0, 500));
       await this.delay(1500);
       await page.evaluate(() => window.scrollTo(0, 1000));
@@ -167,7 +176,9 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
       keyword: criteria.role,
       pageNo: '1',
     });
-    if (criteria.location) params.set('location', criteria.location);
+    // Use city if provided, Naukri uses city-level location
+    const loc = criteria.location || null;
+    if (loc) params.set('location', loc);
     if (criteria.experience_min_years != null || criteria.experience_max_years != null) {
       params.set('experienceMin', String(criteria.experience_min_years ?? 0));
       params.set('experienceMax', String(criteria.experience_max_years ?? Math.max((criteria.experience_min_years ?? 0) + 3, 1)));

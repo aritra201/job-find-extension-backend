@@ -39,15 +39,22 @@ export abstract class PlaywrightScraperBase {
     }) as unknown as Browser;
   }
 
-  protected async newContext(browser: Browser): Promise<BrowserContext> {
+  protected async newContext(
+    browser: Browser,
+    opts: { locale?: string; timezoneId?: string; acceptLanguage?: string } = {},
+  ): Promise<BrowserContext> {
+    const locale    = opts.locale         ?? 'en-US';
+    const timezone  = opts.timezoneId     ?? 'Asia/Kolkata';
+    const acceptLang = opts.acceptLanguage ?? 'en-US,en;q=0.9';
+
     const ctx = await browser.newContext({
       userAgent:
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
       viewport: { width: 1280, height: 800 },
-      locale: 'en-US',
-      timezoneId: 'Asia/Kolkata',
+      locale,
+      timezoneId: timezone,
       extraHTTPHeaders: {
-        'Accept-Language': 'en-US,en;q=0.9',
+        'Accept-Language': acceptLang,
       },
     });
 

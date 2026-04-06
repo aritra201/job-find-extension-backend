@@ -94,7 +94,11 @@ export class LinkedInScraper extends PlaywrightScraperBase implements ScraperAda
   private buildUrl(c: ScraperCriteria): string {
     const p = new URLSearchParams();
     p.set('keywords', c.role);
-    if (c.location) p.set('location', c.location);
+
+    // Build location string: "City, Country" or just country or city
+    const locationParts = [c.location, c.country].filter(Boolean);
+    if (locationParts.length) p.set('location', locationParts.join(', '));
+
     if (c.work_mode === 'remote')  p.set('f_WT', '2');
     else if (c.work_mode === 'onsite')  p.set('f_WT', '1');
     else if (c.work_mode === 'hybrid')  p.set('f_WT', '3');

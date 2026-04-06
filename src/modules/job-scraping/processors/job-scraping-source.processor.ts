@@ -62,6 +62,7 @@ export class JobScrapingSourceProcessor extends WorkerHost {
       role: String(payload.role ?? ''),
       skills: Array.isArray(payload.skills) ? (payload.skills as string[]) : [],
       location: payload.location ? String(payload.location) : null,
+      country: payload.country ? String(payload.country) : null,
       experience_min_years: payload.experience_min_years != null ? Number(payload.experience_min_years) : null,
       experience_max_years: payload.experience_max_years != null ? Number(payload.experience_max_years) : null,
       employment_type: payload.employment_type ? String(payload.employment_type) : null,

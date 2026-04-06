@@ -12,6 +12,8 @@ export interface ScraperCriteria {
   role: string;
   skills: string[];
   location: string | null;
+  /** Country name e.g. "India", "United States" */
+  country: string | null;
   experience_min_years: number | null;
   experience_max_years: number | null;
   employment_type: string | null;

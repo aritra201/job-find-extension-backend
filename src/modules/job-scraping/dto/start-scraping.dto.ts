@@ -42,6 +42,12 @@ export class StartScrapingDto {
   @MaxLength(255)
   location?: string;
 
+  /** Country name e.g. "India", "United States" */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  country?: string;
+
   @IsOptional()
   @IsString()
   @MaxLength(50)
