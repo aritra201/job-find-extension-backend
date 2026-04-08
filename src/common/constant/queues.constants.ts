@@ -9,6 +9,8 @@ export const QUEUE_NAMES = {
   JOB_SCRAPING_RUNS: 'job-scraping-runs',
   /** Scrapes one source inside a run (one job per source per run). */
   JOB_SCRAPING_SOURCE: 'job-scraping-source',
+  /** Post-capture normalize / dedupe / future enrich for company contacts. */
+  COMPANY_CONTACT_PROCESSING: 'company-contact-processing',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
@@ -69,4 +71,12 @@ export type JobScrapingSourceJobData = {
   runId: number;
   sourceId: number;
   sourceName: string;
+};
+
+export const COMPANY_CONTACT_PROCESSING_JOBS = {
+  PROCESS_CAPTURE: 'process-capture',
+} as const;
+
+export type CompanyContactProcessingJobData = {
+  contactIds: number[];
 };

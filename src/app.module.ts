@@ -13,6 +13,7 @@ import { JobsModule } from './modules/jobs/jobs.module';
 import { JobAnalysisModule } from './modules/job-analysis/job-analysis.module';
 import { OutreachModule } from './modules/outreach/outreach.module';
 import { ContactsModule } from './modules/contacts/contacts.module';
+import { CompanyContactsModule } from './modules/company-contacts/company-contacts.module';
 import { FormAutofillModule } from './modules/form-autofill/form-autofill.module';
 import { UserApplyProfileModule } from './modules/user-apply-profile/user-apply-profile.module';
 import { JobScrapingModule } from './modules/job-scraping/job-scraping.module';
@@ -35,6 +36,7 @@ import { CitiesModule } from './modules/cities/cities.module';
     JobAnalysisModule,
     OutreachModule,
     ContactsModule,
+    CompanyContactsModule,
     FormAutofillModule,
     UserApplyProfileModule,
     JobScrapingModule,

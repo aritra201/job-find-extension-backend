@@ -34,6 +34,7 @@ import { QUEUE_NAMES } from '../../common/constant/queues.constants';
       { name: QUEUE_NAMES.COMPANY_ENRICHMENT },
       { name: QUEUE_NAMES.JOB_SCRAPING_RUNS },
       { name: QUEUE_NAMES.JOB_SCRAPING_SOURCE },
+      { name: QUEUE_NAMES.COMPANY_CONTACT_PROCESSING },
     ),
   ],
   exports: [BullModule],
