@@ -89,6 +89,15 @@ export default registerAs('app', () => {
       },
     },
 
+    /**
+     * Job scraping third-party API keys.
+     * LinkedIn and Naukri use public APIs — no key required.
+     * Indeed uses JSearch (RapidAPI) — set JSEARCH_RAPIDAPI_KEY.
+     */
+    scraping: {
+      jsearchApiKey: (process.env.JSEARCH_RAPIDAPI_KEY ?? '').trim(),
+    },
+
     s3: {
       accessKeyId: process.env.AWS_ACCESS_KEY_ID || '',
       secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY || '',

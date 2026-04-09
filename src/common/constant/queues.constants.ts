@@ -5,6 +5,10 @@ export const QUEUE_NAMES = {
   JOB_ANALYSIS: 'job-analysis',
   OUTREACH_GENERATION: 'outreach-generation',
   COMPANY_ENRICHMENT: 'company-enrichment',
+  /** Orchestrates one full job-scraping run (one job per run). */
+  JOB_SCRAPING_RUNS: 'job-scraping-runs',
+  /** Scrapes one source inside a run (one job per source per run). */
+  JOB_SCRAPING_SOURCE: 'job-scraping-source',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
@@ -44,3 +48,25 @@ export type OutreachGenerationJobData = {
 export const COMPANY_ENRICHMENT_JOBS = {
   ENRICH: 'enrich',
 } as const;
+
+// ── Job scraping ──────────────────────────────────────────────────────────────
+
+export const JOB_SCRAPING_RUNS_JOBS = {
+  /** Orchestrate one full scraping run (create sources, enqueue source jobs). */
+  ORCHESTRATE: 'orchestrate',
+} as const;
+
+export type JobScrapingRunsJobData = {
+  runId: number;
+};
+
+export const JOB_SCRAPING_SOURCE_JOBS = {
+  /** Scrape one source for one run using Playwright. */
+  SCRAPE: 'scrape',
+} as const;
+
+export type JobScrapingSourceJobData = {
+  runId: number;
+  sourceId: number;
+  sourceName: string;
+};

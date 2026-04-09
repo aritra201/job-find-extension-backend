@@ -1,0 +1,281 @@
+import { Injectable } from '@nestjs/common';
+import type { Page } from 'playwright';
+import type { ScraperAdapter, ScraperCriteria, RawScrapedJob } from './scraper.interface';
+import { PlaywrightScraperBase } from './playwright-base.scraper';
+
+/* ──────────────────────────────────────────────────────────────────────────
+ * Naukri scraper — Cloudflare bypass strategy
+ *
+ * Naukri protects both its website and internal API with Cloudflare WAF.
+ * A cold HTTP request (even with proper headers) returns HTTP 406 / "Access Denied".
+ *
+ * Fix: open a real Chromium window, visit the homepage first so Cloudflare
+ * issues a valid session cookie, THEN call the internal JSON search API
+ * from inside the page's JavaScript context (fetch inherits all cookies +
+ * correct Origin header automatically).
+ *
+ * Flow:
+ *  1. Launch browser → visit https://www.naukri.com  (passes Cloudflare)
+ *  2. page.evaluate → fetch /jobapi/v3/search  (returns full job JSON)
+ *  3. If API fails → navigate to search URL and scrape DOM as fallback
+ * ──────────────────────────────────────────────────────────────────────── */
+
+interface NaukriApiJob {
+  jobId?: string;
+  title?: string;
+  companyName?: string;
+  jdURL?: string;
+  jobDescription?: string;
+  shortDescription?: string;
+  tagsAndSkills?: string;
+  placeholders?: Array<{ type: string; label: string }>;
+  footerPlaceholderLabel?: string;
+}
+
+interface NaukriApiResponse {
+  jobDetails?: NaukriApiJob[];
+}
+
+@Injectable()
+export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapter {
+  private static readonly DESC_SELECTORS = [
+    '.dang-inner-html',
+    '[class*="JDC"] [class*="dang-inner-html"]',
+    '#job_description',
+    '[class*="jobDescriptionSection"]',
+  ];
+
+  constructor() {
+    super('NaukriScraper');
+  }
+
+  async scrape(criteria: ScraperCriteria, _boardTokens: string[]): Promise<RawScrapedJob[]> {
+    // Naukri only lists jobs in India — skip for other countries
+    if (criteria.country && criteria.country.toLowerCase() !== 'india') {
+      this.logger.warn(
+        `Naukri: skipping — only India jobs available (requested country: ${criteria.country})`,
+      );
+      return [];
+    }
+
+    const browser = await this.launchBrowser();
+    try {
+      const ctx  = await this.newContext(browser);
+      const page = await this.newPage(ctx);
+
+      // ── Step 1: Visit homepage — stealth plugin + extra wait passes Cloudflare ─
+      this.logger.log('Naukri: loading homepage for Cloudflare session…');
+      await page.goto('https://www.naukri.com', {
+        waitUntil: 'networkidle',
+        timeout: 45_000,
+      });
+
+      // Wait up to 8 s for Cloudflare "Just a moment" challenge to clear
+      try {
+        await page.waitForFunction(
+          () => !document.title.toLowerCase().includes('just a moment'),
+          { timeout: 8_000 },
+        );
+      } catch { /* timed out — check title below */ }
+
+      await this.randomDelay(1500, 2500);
+
+      const homeTitle = await page.title();
+      if (homeTitle.toLowerCase().includes('access denied')) {
+        this.logger.warn(`Naukri: Cloudflare blocked homepage (title="${homeTitle}")`);
+        return [];
+      }
+
+      // ── Step 2: Call internal API from inside the browser context ──────────
+      try {
+        const jobs = await this.apiViaPageEval(page, criteria);
+        if (jobs.length > 0) {
+          this.logger.log(`Naukri API (in-page): ${jobs.length} jobs`);
+          return jobs;
+        }
+        this.logger.warn('Naukri API returned 0 results — trying DOM scrape');
+      } catch (err) {
+        this.logger.warn(`Naukri in-page API failed (${err instanceof Error ? err.message : String(err)}) — trying DOM scrape`);
+      }
+
+      // ── Step 3: Navigate to search page and scrape DOM ─────────────────────
+      const searchUrl = this.buildSearchUrl(criteria);
+      this.logger.log(`Naukri DOM → ${searchUrl}`);
+      // domcontentloaded — search page fires analytics forever so networkidle never resolves
+      await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 35_000 });
+      await page.evaluate(() => window.scrollTo(0, 500));
+      await this.delay(1500);
+      await page.evaluate(() => window.scrollTo(0, 1000));
+      await this.delay(1000);
+
+      const cardSel = await this.findCardSelector(page);
+      if (!cardSel) {
+        const t = await page.title();
+        this.logger.warn(`Naukri DOM: no cards found (page title="${t}")`);
+        return [];
+      }
+
+      const cards = await page.evaluate(
+        ({ sel, limit }: { sel: string; limit: number }) => {
+          const out: Array<{
+            title: string; company: string; location: string;
+            snippet: string; url: string; id: string;
+          }> = [];
+          for (const card of Array.from(document.querySelectorAll(sel)).slice(0, limit)) {
+            const a = card.querySelector('a.title, a[class*="title"], .jobTupleHeader a') as HTMLAnchorElement | null;
+            const title   = a?.textContent?.trim() ?? '';
+            const href    = a?.href ?? '';
+            const company =
+              card.querySelector('a[class*="comp-name"], a.subTitle, a[class*="company"]')?.textContent?.trim() ??
+              card.querySelector('[class*="comp-name"]')?.textContent?.trim() ?? '';
+            const location = card.querySelector('[class*="loc"], .locWdth')?.textContent?.trim() ?? '';
+            const snippet  = card.querySelector('[class*="job-desc"], [class*="jdText"]')?.textContent?.trim() ?? '';
+            const idM = href.match(/-(\d{7,})/);
+            if (title && company && href) {
+              out.push({ title, company, location, snippet, url: href, id: idM?.[1] ?? href });
+            }
+          }
+          return out;
+        },
+        { sel: cardSel, limit: criteria.result_limit },
+      );
+
+      this.logger.log(`Naukri DOM: ${cards.length} cards — fetching detail descriptions`);
+      const jobs: RawScrapedJob[] = [];
+      for (const card of cards) {
+        const desc = await this.fetchPageDescription(ctx, card.url, NaukriScraper.DESC_SELECTORS);
+        await this.randomDelay(700, 1400);
+        jobs.push({
+          title:           card.title.slice(0, 500),
+          company_name:    card.company.slice(0, 500),
+          location:        card.location || null,
+          description:     desc || card.snippet || `${card.title} at ${card.company}`,
+          source_url:      card.url,
+          employment_type: null,
+          external_id:     card.id,
+        });
+      }
+      return jobs;
+    } finally {
+      await browser.close();
+    }
+  }
+
+  // ── Helpers ───────────────────────────────────────────────────────────────
+
+  /**
+   * Call Naukri's internal search API from within the page's JS context.
+   * Because the call originates from the Naukri origin (after homepage load),
+   * Cloudflare cookies + CORS are satisfied automatically.
+   */
+  private async apiViaPageEval(page: Page, criteria: ScraperCriteria): Promise<RawScrapedJob[]> {
+    const params = new URLSearchParams({
+      noOfResults: String(Math.min(criteria.result_limit, 20)),
+      urlType: 'search_by_keyword',
+      shouldLoadAllFilteredJobs: 'false',
+      keyword: criteria.role,
+      pageNo: '1',
+    });
+    // Use city if provided, Naukri uses city-level location
+    const loc = criteria.location || null;
+    if (loc) params.set('location', loc);
+    if (criteria.experience_min_years != null || criteria.experience_max_years != null) {
+      params.set('experienceMin', String(criteria.experience_min_years ?? 0));
+      params.set('experienceMax', String(criteria.experience_max_years ?? Math.max((criteria.experience_min_years ?? 0) + 3, 1)));
+    }
+    const jobAge = this.jobAgeParam(criteria.date_posted);
+    if (jobAge) params.set('jobAge', jobAge);
+    if (criteria.work_mode === 'remote')  params.set('wfhType', '3');
+    else if (criteria.work_mode === 'hybrid')  params.set('wfhType', '2');
+    else if (criteria.work_mode === 'onsite')  params.set('wfhType', '1');
+
+    const apiUrl = `https://www.naukri.com/jobapi/v3/search?${params}`;
+    this.logger.log(`Naukri in-page API → ${apiUrl}`);
+
+    const result = await page.evaluate(async (url: string) => {
+      try {
+        const res = await fetch(url, {
+          headers: {
+            accept: 'application/json',
+            appid: '109',
+            systemid: '109',
+          },
+        });
+        return { ok: res.ok, status: res.status, body: await res.text() };
+      } catch (e) {
+        return { ok: false, status: 0, body: String(e) };
+      }
+    }, apiUrl);
+
+    if (!result.ok) throw new Error(`HTTP ${result.status}: ${result.body.slice(0, 120)}`);
+
+    const data = JSON.parse(result.body) as NaukriApiResponse;
+    const list = data.jobDetails ?? [];
+
+    return list.slice(0, criteria.result_limit).map((j) => {
+      const location     = j.placeholders?.find((p) => p.type === 'location')?.label ?? null;
+      const empType      = j.placeholders?.find((p) => p.type === 'employment')?.label ?? null;
+      const jobUrl       = j.jdURL
+        ? (j.jdURL.startsWith('http') ? j.jdURL : `https://www.naukri.com${j.jdURL}`)
+        : '';
+      const description  =
+        j.jobDescription?.trim() ||
+        j.shortDescription?.trim() ||
+        [j.title, j.companyName, j.tagsAndSkills].filter(Boolean).join(' | ');
+      return {
+        title:           (j.title ?? '').slice(0, 500),
+        company_name:    (j.companyName ?? '').slice(0, 500),
+        location:        location || criteria.location || null,
+        description:     (description ?? '').slice(0, 500_000),
+        source_url:      jobUrl,
+        employment_type: empType,
+        external_id:     j.jobId ?? jobUrl,
+      };
+    });
+  }
+
+  private async findCardSelector(page: Page): Promise<string | null> {
+    const candidates = [
+      'article.jobTuple',
+      '.cust-job-tuple',
+      'article[class*="tuple"]',
+      '[data-job-id]',
+      'div[class*="jobtuple"]',
+    ];
+    for (const sel of candidates) {
+      try {
+        await page.waitForSelector(sel, { timeout: 4_000 });
+        return sel;
+      } catch { /* try next */ }
+    }
+    return null;
+  }
+
+  private buildSearchUrl(c: ScraperCriteria): string {
+    const slug = c.role
+      .trim().toLowerCase()
+      .replace(/[^a-z0-9\s-]/g, '')
+      .replace(/\s+/g, '-');
+    const p = new URLSearchParams();
+    if (c.experience_min_years != null || c.experience_max_years != null) {
+      const lo = c.experience_min_years ?? 0;
+      const hi = c.experience_max_years ?? Math.max(lo + 3, 1);
+      p.set('experience', `${lo}-${hi}`);
+    }
+    if (c.work_mode === 'remote')  p.set('wfhType', '3');
+    else if (c.work_mode === 'hybrid')  p.set('wfhType', '2');
+    else if (c.work_mode === 'onsite')  p.set('wfhType', '1');
+    const age = this.jobAgeParam(c.date_posted);
+    if (age) p.set('jobAge', age);
+    const base = c.location
+      ? `https://www.naukri.com/${slug}-jobs-in-${c.location.trim().toLowerCase().replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-')}`
+      : `https://www.naukri.com/${slug}-jobs`;
+    const qs = p.toString();
+    return qs ? `${base}?${qs}` : base;
+  }
+
+  private jobAgeParam(dp: string | null): string {
+    const map: Record<string, string> = { '24h': '1', '3d': '3', '7d': '7', '30d': '30' };
+    return (dp && map[dp]) ? map[dp] : '';
+  }
+}

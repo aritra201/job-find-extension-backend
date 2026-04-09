@@ -15,6 +15,9 @@ import { OutreachModule } from './modules/outreach/outreach.module';
 import { ContactsModule } from './modules/contacts/contacts.module';
 import { FormAutofillModule } from './modules/form-autofill/form-autofill.module';
 import { UserApplyProfileModule } from './modules/user-apply-profile/user-apply-profile.module';
+import { JobScrapingModule } from './modules/job-scraping/job-scraping.module';
+import { CountriesModule } from './modules/countries/countries.module';
+import { CitiesModule } from './modules/cities/cities.module';
 
 @Module({
   imports: [
@@ -34,6 +37,9 @@ import { UserApplyProfileModule } from './modules/user-apply-profile/user-apply-
     ContactsModule,
     FormAutofillModule,
     UserApplyProfileModule,
+    JobScrapingModule,
+    CountriesModule,
+    CitiesModule,
   ],
   controllers: [AppController],
   providers: [AppService],
