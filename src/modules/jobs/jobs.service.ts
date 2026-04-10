@@ -18,6 +18,7 @@ import {
 } from 'src/common/constant/queues.constants';
 import type { CreateJobDto } from './dto/create-job.dto';
 import type { ListJobsQueryDto } from './dto/list-jobs.query.dto';
+import type { UpdateJobApplicationDto } from './dto/update-job-application.dto';
 import type { UpdateJobStatusDto } from './dto/update-job-status.dto';
 
 export type JobPublicDto = {
@@ -40,6 +41,8 @@ export type JobPublicDto = {
   parsed_job: Record<string, unknown> | null;
   error_message: string | null;
   status: string;
+  is_applied: boolean;
+  applied_date: Date | null;
   created_at: Date;
   updated_at: Date;
   /** True when intake matched an existing job (dedupe) instead of inserting a new row. */
@@ -83,6 +86,8 @@ export class JobsService {
       parsed_job: (plain.parsed_job as Record<string, unknown> | null) ?? null,
       error_message: (plain.error_message as string | null) ?? null,
       status: plain.status as string,
+      is_applied: Boolean(plain.is_applied),
+      applied_date: (plain.applied_date as Date | null) ?? null,
       created_at: plain.createdAt as Date,
       updated_at: plain.updatedAt as Date,
     };
@@ -176,7 +181,8 @@ export class JobsService {
         (typeof query.q === 'string' && query.q.trim()) ||
         (typeof query.title === 'string' && query.title.trim()) ||
         (typeof query.company_name === 'string' && query.company_name.trim()) ||
-        (typeof query.source_platform === 'string' && query.source_platform.trim()),
+        (typeof query.source_platform === 'string' && query.source_platform.trim()) ||
+        typeof query.is_applied === 'boolean',
     );
   }
 
@@ -333,6 +339,8 @@ export class JobsService {
       extracted_metadata: dto.extracted_metadata ?? null,
       parsed_job: null,
       error_message: null,
+      is_applied: false,
+      applied_date: null,
     } as never);
 
     await this.enqueueStructureJob(row.id);
@@ -371,6 +379,9 @@ export class JobsService {
 
     if (query?.source_platform?.trim()) {
       and.push({ source_platform: query.source_platform.trim() });
+    }
+    if (typeof query?.is_applied === 'boolean') {
+      and.push({ is_applied: query.is_applied });
     }
     if (query?.title?.trim()) {
       and.push(this.likeLower('title', query.title));
@@ -416,6 +427,52 @@ export class JobsService {
       throw new NotFoundException('Job not found');
     }
     return this.toResponse(row);
+  }
+
+  async findApplied(
+    authorization: string | undefined,
+    query?: ListJobsQueryDto,
+  ): Promise<
+    | JobPublicDto[]
+    | {
+        items: JobPublicDto[];
+        page: number;
+        limit: number;
+        total: number;
+        total_pages: number;
+      }
+  > {
+    return this.findAll(authorization, {
+      ...query,
+      is_applied: true,
+    });
+  }
+
+  async updateApplication(
+    authorization: string | undefined,
+    id: number,
+    dto: UpdateJobApplicationDto,
+  ): Promise<JobPublicDto> {
+    const userId = await this.requireUserId(authorization);
+    const row = await this.jobModel.findOne({
+      where: { id, user_id: userId },
+    });
+    if (!row) {
+      throw new NotFoundException('Job not found');
+    }
+
+    if (dto.is_applied) {
+      row.is_applied = true;
+      row.applied_date = dto.applied_date
+        ? new Date(dto.applied_date)
+        : row.applied_date ?? new Date();
+    } else {
+      row.is_applied = false;
+      row.applied_date = null;
+    }
+
+    await row.save();
+    return this.toResponse(await row.reload());
   }
 
   async updateStatus(
@@ -489,6 +546,8 @@ export class JobsService {
       extracted_metadata: dto.extracted_metadata ?? null,
       parsed_job: null,
       error_message: null,
+      is_applied: false,
+      applied_date: null,
     } as never);
 
     return { id: row.id, status: row.status, already_existed: false };

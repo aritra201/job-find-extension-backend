@@ -96,4 +96,11 @@ export class Job extends Model<Job> {
     allowNull: false,
   })
   declare status: JobStatus;
+
+  @Default(false)
+  @Column({ field: 'is_applied', type: DataType.BOOLEAN, allowNull: false })
+  declare is_applied: boolean;
+
+  @Column({ field: 'applied_date', type: DataType.DATE, allowNull: true })
+  declare applied_date: Date | null;
 }
