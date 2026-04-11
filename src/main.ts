@@ -6,7 +6,7 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
   const globalPrefix = 'api/v1';
-  const port = process.env.APP_PORT || 5050;
+  const port = process.env.PORT || process.env.APP_PORT || 5050;
 
   app.setGlobalPrefix(globalPrefix); // Set the global prefix for API routes
 
@@ -20,7 +20,7 @@ async function bootstrap() {
     }),
   );
 
-  await app.listen(port);
+  await app.listen(Number(port), '0.0.0.0');
   Logger.log(`\x1b[1m\x1b[36mServer running on http://localhost:${port}/${globalPrefix}\x1b[0m`,);
 }
 
