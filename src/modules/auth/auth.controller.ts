@@ -38,7 +38,7 @@ export class AuthController {
       const result = await this.authService.signup(dto);
       new ResponseBuilder<typeof result>()
         .setStatus(HttpStatus.CREATED)
-        .setMessage('Signup successful')
+        .setMessage('Signup complete. Please verify your account from the email we sent.')
         .setData(result)
         .build(res);
     } catch (error) {

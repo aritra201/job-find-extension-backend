@@ -290,7 +290,7 @@ export class AuthService {
 
             return {
                 user: publicUser(user),
-                message: 'Verification email sent. Please verify to activate your account.',
+                message: 'Signup complete. Please verify your account from the email we sent.',
                 ...(isDevelopment
                     ? {
                         verificationToken,
@@ -308,7 +308,7 @@ export class AuthService {
             return {
                 user: publicUser(user),
                 message:
-                    'Signup completed, but verification email could not be sent right now. Please try resend verification.',
+                    'Signup complete, but we could not send the verification email right now. Please use resend verification.',
                 ...(isDevelopment
                     ? {
                         verificationToken,
