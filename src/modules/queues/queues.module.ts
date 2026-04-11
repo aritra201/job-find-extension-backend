@@ -1,6 +1,7 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import Redis from 'ioredis';
 
 import { QUEUE_NAMES } from '../../common/constant/queues.constants';
 
@@ -9,13 +10,22 @@ import { QUEUE_NAMES } from '../../common/constant/queues.constants';
     BullModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        connection: {
+      useFactory: (config: ConfigService) => {
+        // One shared ioredis client: BullMQ reuses it for all Queue instances and
+        // for each Worker’s main connection. Workers still open one extra
+        // `duplicate()` each for blocking commands — far fewer TCP clients than
+        // passing a plain { host, port, password } (which creates a new socket
+        // per Queue / per Worker and quickly hits managed Redis `maxclients`).
+        const connection = new Redis({
           host: config.get<string>('app.redis.host') ?? '127.0.0.1',
           port: config.get<number>('app.redis.port') ?? 6379,
           password: config.get<string | undefined>('app.redis.password'),
-        },
-        defaultJobOptions: {
+          maxRetriesPerRequest: null,
+        });
+
+        return {
+          connection,
+          defaultJobOptions: {
           attempts: 3,
           backoff: {
             type: 'exponential',
@@ -24,7 +34,8 @@ import { QUEUE_NAMES } from '../../common/constant/queues.constants';
           removeOnComplete: 100,
           removeOnFail: 200,
         },
-      }),
+        };
+      },
     }),
     BullModule.registerQueue(
       { name: QUEUE_NAMES.RESUME_PARSING },
