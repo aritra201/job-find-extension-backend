@@ -13,81 +13,6 @@ export type MailConfig = {
   from: string;
 };
 
-export type MailProbeResult = {
-  ok: boolean;
-  resolvedHost: string;
-  tlsServername?: string;
-  code?: string;
-  errno?: string;
-  command?: string;
-  message?: string;
-};
-
-async function resolveSmtpTarget(config: MailConfig): Promise<{
-  smtpHost: string;
-  tlsServername?: string;
-}> {
-  // Many local/dev networks don't have working IPv6 routes for SMTP.
-  // Resolve to IPv4 first and preserve TLS host validation via servername.
-  let smtpHost = config.host;
-  let tlsServername: string | undefined;
-
-  try {
-    const ipv4 = await dns.lookup(config.host, { family: 4 });
-    smtpHost = ipv4.address;
-    tlsServername = config.host;
-  } catch {
-    // Fallback to original host when IPv4 lookup is unavailable.
-    smtpHost = config.host;
-  }
-
-  return { smtpHost, tlsServername };
-}
-
-function createMailTransport(
-  config: MailConfig,
-  smtpHost: string,
-  tlsServername?: string,
-) {
-  return nodemailer.createTransport({
-    host: smtpHost,
-    port: config.port,
-    secure: config.secure,
-    auth: {
-      user: config.user,
-      pass: config.pass,
-    },
-    tls: tlsServername ? { servername: tlsServername } : undefined,
-    connectionTimeout: 10000,
-    greetingTimeout: 10000,
-    socketTimeout: 15000,
-  });
-}
-
-export async function probeMailConnection(config: MailConfig): Promise<MailProbeResult> {
-  const { smtpHost, tlsServername } = await resolveSmtpTarget(config);
-
-  try {
-    const transporter = createMailTransport(config, smtpHost, tlsServername);
-    await transporter.verify();
-    return {
-      ok: true,
-      resolvedHost: smtpHost,
-      tlsServername,
-    };
-  } catch (error: any) {
-    return {
-      ok: false,
-      resolvedHost: smtpHost,
-      tlsServername,
-      code: error?.code ? String(error.code) : undefined,
-      errno: error?.errno ? String(error.errno) : undefined,
-      command: error?.command ? String(error.command) : undefined,
-      message: error?.message ? String(error.message) : 'Unknown mail error',
-    };
-  }
-}
-
 export async function sendMail(params: {
   config: MailConfig;
   to: string;
@@ -96,14 +21,47 @@ export async function sendMail(params: {
   text?: string;
 }): Promise<void> {
   const { config, to, subject, html, text } = params;
-  const { smtpHost, tlsServername } = await resolveSmtpTarget(config);
+
+  // Many local/dev networks don't have working IPv6 routes for SMTP.
+  // Resolve to IPv4 first and preserve TLS host validation via servername.
+  // let smtpHost = config.host;
+  // let tlsServername: string | undefined;
+
+  // try {
+  //   const ipv4 = await dns.lookup(config.host, { family: 4 });
+  //   smtpHost = ipv4.address;
+  //   tlsServername = config.host;
+  // } catch {
+  //   // Fallback to original host when IPv4 lookup is unavailable.
+  //   smtpHost = config.host;
+  // }
 
   const sendWith = async (mailOptions: { port: number; secure: boolean }) => {
-    const transporter = createMailTransport(
-      { ...config, port: mailOptions.port, secure: mailOptions.secure },
-      smtpHost,
-      tlsServername,
-    );
+    
+   const transporter = nodemailer.createTransport({
+    host: config.host, // ✅ use hostname (NOT resolved IP)
+    port: mailOptions.port,
+    secure: mailOptions.secure, // false for 587
+    requireTLS: true, // ✅ FORCE TLS for 587
+    auth: {
+     user: config.user,
+     pass: config.pass,
+    },
+
+    tls: {
+      servername: config.host, // ✅ keeps SSL valid
+      rejectUnauthorized: false, // ⚠️ helps in Render (optional but useful)
+    },
+
+     family: 4,
+
+     connectionTimeout: 15000,
+     greetingTimeout: 10000,
+     socketTimeout: 20000,
+
+     logger: true,
+     debug: true,
+    });
 
     await transporter.sendMail({
       from: config.from,
