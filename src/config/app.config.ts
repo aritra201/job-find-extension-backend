@@ -63,6 +63,11 @@ export default registerAs('app', () => {
       host: (process.env.REDIS_HOST || '127.0.0.1').trim(),
       port: Number(process.env.REDIS_PORT) || 6379,
       password: process.env.REDIS_PASSWORD?.trim() || undefined,
+      /** ioredis: set `tls: {}` when true (required for e.g. Upstash, ElastiCache in-transit). */
+      tls: asBoolean(
+        process.env.REDIS_TLS ?? process.env.REDIS_SSL,
+        false,
+      ),
     },
 
     /**

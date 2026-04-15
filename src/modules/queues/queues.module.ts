@@ -16,11 +16,13 @@ import { QUEUE_NAMES } from '../../common/constant/queues.constants';
         // `duplicate()` each for blocking commands — far fewer TCP clients than
         // passing a plain { host, port, password } (which creates a new socket
         // per Queue / per Worker and quickly hits managed Redis `maxclients`).
+        const useTls = config.get<boolean>('app.redis.tls') ?? false;
         const connection = new Redis({
           host: config.get<string>('app.redis.host') ?? '127.0.0.1',
           port: config.get<number>('app.redis.port') ?? 6379,
           password: config.get<string | undefined>('app.redis.password'),
           maxRetriesPerRequest: null,
+          ...(useTls ? { tls: {} } : {}),
         });
 
         return {
