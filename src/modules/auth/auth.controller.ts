@@ -16,7 +16,9 @@ import { ResponseBuilder } from 'src/common/helpers/response.builder';
 import { LogoutDto } from './dto/logout.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
-import { SignUpDto } from './dto/signup.dto';
+import { SignupStartDto } from './dto/signup-start.dto';
+import { SignupVerifyOtpDto } from './dto/signup-verify-otp.dto';
+import { GoogleAuthDto } from './dto/google-auth.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ResendVerificationDto } from './dto/resend-verification.dto';
@@ -28,17 +30,65 @@ import { UpdateUserDto } from './dto/update-user.dto';
 export class AuthController {
   constructor(private readonly authService: AuthService) { }
 
-  @Post('signup')
-  @HttpCode(HttpStatus.CREATED)
-  async signup(
-    @Body() dto: SignUpDto,
+  /** Step 1 — email + password; sends 6-digit OTP. */
+  @Post('signup/start')
+  @HttpCode(HttpStatus.OK)
+  async signupStart(
+    @Body() dto: SignupStartDto,
     @Res() res: Response,
   ): Promise<void> {
     try {
-      const result = await this.authService.signup(dto);
+      const result = await this.authService.signupStart(dto);
+      new ResponseBuilder<typeof result>()
+        .setStatus(HttpStatus.OK)
+        .setMessage(result.message || 'Verification code sent')
+        .setData(result)
+        .build(res);
+    } catch (error) {
+      if (error instanceof HttpException) {
+        const response = error.getResponse();
+        res.status(error.getStatus()).json(response);
+      } else {
+        new ResponseBuilder<any>().setError(error).build(res);
+      }
+    }
+  }
+
+  /** Step 2 — verify OTP; creates user and returns tokens. */
+  @Post('signup/verify-otp')
+  @HttpCode(HttpStatus.CREATED)
+  async signupVerifyOtp(
+    @Body() dto: SignupVerifyOtpDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    try {
+      const result = await this.authService.signupVerifyOtp(dto);
       new ResponseBuilder<typeof result>()
         .setStatus(HttpStatus.CREATED)
-        .setMessage('Signup complete. Please verify your account from the email we sent.')
+        .setMessage(result.message || 'Account created')
+        .setData(result)
+        .build(res);
+    } catch (error) {
+      if (error instanceof HttpException) {
+        const response = error.getResponse();
+        res.status(error.getStatus()).json(response);
+      } else {
+        new ResponseBuilder<any>().setError(error).build(res);
+      }
+    }
+  }
+
+  @Post('google')
+  @HttpCode(HttpStatus.OK)
+  async googleAuth(
+    @Body() dto: GoogleAuthDto,
+    @Res() res: Response,
+  ): Promise<void> {
+    try {
+      const result = await this.authService.googleAuth(dto);
+      new ResponseBuilder<typeof result>()
+        .setStatus(HttpStatus.OK)
+        .setMessage(result.message || 'OK')
         .setData(result)
         .build(res);
     } catch (error) {

@@ -102,6 +102,24 @@ const emailBrandVars = (): Record<string, string> => ({
   year: String(new Date().getFullYear()),
 });
 
+export async function renderSignupOtpEmailHtml(params: {
+  firstName: string;
+  otp: string;
+  minutesValid: number;
+}): Promise<string> {
+  const { firstName, otp, minutesValid } = params;
+
+  return `
+<!doctype html>
+<html><body>
+  <p>Hi ${firstName},</p>
+  <p>Your HireReach verification code is:</p>
+  <p style="font-size:24px;font-weight:bold;letter-spacing:4px;">${otp}</p>
+  <p>This code expires in ${minutesValid} minutes. If you didn’t sign up, ignore this email.</p>
+</body></html>
+`.trim();
+}
+
 export async function renderVerifyUserEmailHtml(params: {
   firstName: string;
   verificationLink: string;

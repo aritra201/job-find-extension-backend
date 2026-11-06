@@ -42,6 +42,27 @@ export default registerAs('app', () => {
         process.env.EMAIL_VERIFICATION_URL_BASE || 'http://localhost:5173/verify-email',
     },
 
+    /** Comma-separated Google OAuth client IDs (Web client + extension if used). */
+    google: {
+      clientIds: (process.env.GOOGLE_OAUTH_CLIENT_IDS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    },
+
+    /** Signup email OTP stored in Redis (TTL seconds). */
+    signupOtp: {
+      ttlSeconds: Math.min(
+        Math.max(Number(process.env.SIGNUP_OTP_TTL_SECONDS) || 600, 60),
+        3600,
+      ),
+      maxSendsPerWindow: Math.min(
+        Math.max(Number(process.env.SIGNUP_OTP_MAX_SENDS_PER_HOUR) || 5, 1),
+        20,
+      ),
+      sendWindowSeconds: 3600,
+    },
+
     passwordReset: {
       // Where the email link should point. Typically a frontend route that calls `POST /auth/reset-password`.
       urlBase:

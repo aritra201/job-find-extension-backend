@@ -5,6 +5,7 @@ import { AppService } from './app.service';
 
 import appConfig from './config/app.config';
 import { DatabaseModule } from './database/database.module';
+import { RedisCoreModule } from './redis/redis-core.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { QueuesModule } from './modules/queues/queues.module';
 import { UserModule } from './modules/users/user.module';
@@ -26,6 +27,7 @@ import { CitiesModule } from './modules/cities/cities.module';
       envFilePath: '.env',
       load: [appConfig],
     }),
+    RedisCoreModule,
     DatabaseModule,
     QueuesModule,
     AuthModule,

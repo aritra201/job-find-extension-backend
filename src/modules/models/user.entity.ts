@@ -9,6 +9,7 @@ import {
 } from 'sequelize-typescript';
 import { USER_ROLES } from 'src/common/constant/user.constant';
 import type { UserRole } from 'src/common/constant/user.constant';
+import type { AuthMethod } from 'src/common/constant/auth.constant';
 
 @Table({ tableName: 'users', timestamps: true, paranoid: true, underscored: true })
 export class User extends Model<User> {
@@ -32,8 +33,17 @@ export class User extends Model<User> {
   @Column({ type: DataType.STRING(20), allowNull: true })
   declare phone_number: string | null;
 
-  @Column({ type: DataType.STRING(255), allowNull: false })
-  declare password_hash: string;
+  /** Null until password is set (e.g. Google-only signup). */
+  @Column({ type: DataType.STRING(255), allowNull: true })
+  declare password_hash: string | null;
+
+  @Default('local')
+  @Column({ field: 'auth_method', type: DataType.STRING(20), allowNull: false })
+  declare auth_method: AuthMethod;
+
+  /** Google account subject (`sub`) when signed up or linked via Google. */
+  @Column({ field: 'google_sub', type: DataType.STRING(255), allowNull: true, unique: true })
+  declare google_sub: string | null;
 
   @Default(true)
   @Column({ field: 'is_active', type: DataType.BOOLEAN, allowNull: false })

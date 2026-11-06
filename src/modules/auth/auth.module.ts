@@ -4,7 +4,6 @@ import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { RefreshToken } from '../models/refresh-token.entity';
 import { User } from '../models/user.entity';
-
 @Module({
   imports: [
     SequelizeModule.forFeature([RefreshToken, User]),
