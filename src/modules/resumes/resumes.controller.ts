@@ -98,6 +98,30 @@ export class ResumesController {
     }
   }
 
+  @Post(':id/parse')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async enqueueParse(
+    @Headers('authorization') authorization: string,
+    @Param('id', ParseIntPipe) id: number,
+    @Res() res: Response,
+  ): Promise<void> {
+    try {
+      const data = await this.resumesService.enqueueParse(authorization, id);
+      new ResponseBuilder<typeof data>()
+        .setStatus(HttpStatus.ACCEPTED)
+        .setMessage('Resume data extraction started')
+        .setData(data)
+        .build(res);
+    } catch (error) {
+      if (error instanceof HttpException) {
+        const response = error.getResponse();
+        res.status(error.getStatus()).json(response);
+      } else {
+        new ResponseBuilder<null>().setError(error).build(res);
+      }
+    }
+  }
+
   @Get(':id')
   @HttpCode(HttpStatus.OK)
   async findOne(
