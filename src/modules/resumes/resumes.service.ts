@@ -29,6 +29,7 @@ import {
   type S3BucketConfig,
 } from 'src/common/helpers/s3-bucket.helper';
 import { RESUME_ALLOWED_MIME_TYPES, RESUME_STATUS } from 'src/common/constant/resume.constant';
+import { UserAiCredentialsService } from 'src/modules/user-ai-config/user-ai-credentials.service';
 import type { UpdateResumeDto } from './dto/update-resume.dto';
 import type { ResumeStatus } from 'src/common/constant/resume.constant';
 
@@ -63,6 +64,7 @@ export class ResumesService {
     private readonly sequelize: Sequelize,
     @InjectQueue(QUEUE_NAMES.RESUME_PARSING)
     private readonly resumeParsningQueue: Queue,
+    private readonly userAiCredentials: UserAiCredentialsService,
   ) { }
 
   private getS3Config(): S3BucketConfig {
@@ -200,6 +202,8 @@ export class ResumesService {
     if (resume.status === 'parsed' && resume.parsed_data) {
       throw new BadRequestException('This resume is already parsed');
     }
+
+    await this.userAiCredentials.requireForUser(userId);
 
     resume.parsed_data = null;
     resume.raw_text = null;

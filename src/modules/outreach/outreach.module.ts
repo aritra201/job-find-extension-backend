@@ -12,12 +12,14 @@ import { OutreachGenerationProcessor } from './processors/outreach-generation.pr
 import { OutreachAiService } from './services/outreach-ai.service';
 import { OutreachController } from './outreach.controller';
 import { OutreachService } from './outreach.service';
+import { UserAiConfigModule } from 'src/modules/user-ai-config/user-ai-config.module';
 
 @Module({
   imports: [
     SequelizeModule.forFeature([OutreachMessage, Job, JobAnalysis, Resume, JobContact]),
     AuthModule,
     QueuesModule,
+    UserAiConfigModule,
   ],
   controllers: [OutreachController],
   providers: [OutreachService, OutreachAiService, OutreachGenerationProcessor],

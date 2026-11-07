@@ -19,6 +19,7 @@ import { UserApplyProfileModule } from './modules/user-apply-profile/user-apply-
 import { JobScrapingModule } from './modules/job-scraping/job-scraping.module';
 import { CountriesModule } from './modules/countries/countries.module';
 import { CitiesModule } from './modules/cities/cities.module';
+import { UserAiConfigModule } from './modules/user-ai-config/user-ai-config.module';
 
 @Module({
   imports: [
@@ -42,6 +43,7 @@ import { CitiesModule } from './modules/cities/cities.module';
     JobScrapingModule,
     CountriesModule,
     CitiesModule,
+    UserAiConfigModule,
   ],
   controllers: [AppController],
   providers: [AppService],

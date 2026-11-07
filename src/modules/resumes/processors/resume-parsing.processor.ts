@@ -6,6 +6,11 @@ import type { Job } from 'bullmq';
 import mammoth from 'mammoth';
 const pdfParse: (buffer: Buffer) => Promise<{ text: string }> = require('pdf-parse');
 
+import {
+  UserAiKeyInvalidException,
+  UserAiKeyNotConfiguredException,
+  isLikelyAiKeyError,
+} from 'src/common/exceptions/user-ai-key.exceptions';
 import { normalizeResumeText } from 'src/common/helpers/resume-text-normalize.helper';
 import {
   createS3Client,
@@ -57,6 +62,7 @@ export class ResumeParsningProcessor extends WorkerHost {
       const rawText = await this.extractText(fileBuffer, resume.file_type);
       const normalized = normalizeResumeText(rawText);
       const parsedData = await this.resumeParseAi.parseStructuredResume(
+        resume.user_id,
         normalized,
         rawText.length,
       );
@@ -72,7 +78,20 @@ export class ResumeParsningProcessor extends WorkerHost {
         `Resume ${resumeId} parsed successfully (${rawText.length} chars raw, ${normalized.length} normalized)`,
       );
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      let message = err instanceof Error ? err.message : String(err);
+      if (
+        err instanceof UserAiKeyInvalidException ||
+        err instanceof UserAiKeyNotConfiguredException
+      ) {
+        const body = err.getResponse() as { message?: string };
+        message =
+          typeof body === 'object' && body?.message
+            ? body.message
+            : message;
+      } else if (isLikelyAiKeyError(err)) {
+        message =
+          'Your AI API key was rejected. Open API Key Config, update your key, then retry extract.';
+      }
       this.logger.error(`Resume ${resumeId} parse failed: ${message}`);
 
       await resume.update({

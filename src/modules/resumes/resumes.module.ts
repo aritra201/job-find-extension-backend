@@ -8,12 +8,14 @@ import { ResumeParsningProcessor } from './processors/resume-parsing.processor';
 import { ResumesController } from './resumes.controller';
 import { ResumesService } from './resumes.service';
 import { ResumeParseAiService } from './services/resume-parse-ai.service';
+import { UserAiConfigModule } from 'src/modules/user-ai-config/user-ai-config.module';
 
 @Module({
   imports: [
     SequelizeModule.forFeature([Resume]),
     AuthModule,
     QueuesModule,
+    UserAiConfigModule,
   ],
   controllers: [ResumesController],
   providers: [ResumesService, ResumeParseAiService, ResumeParsningProcessor],

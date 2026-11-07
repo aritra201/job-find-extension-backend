@@ -9,9 +9,15 @@ import { JobIntakeProcessingProcessor } from './processors/job-intake-processing
 import { JobsController } from './jobs.controller';
 import { JobsService } from './jobs.service';
 import { JobIntakeAiService } from './services/job-intake-ai.service';
+import { UserAiConfigModule } from 'src/modules/user-ai-config/user-ai-config.module';
 
 @Module({
-  imports: [SequelizeModule.forFeature([Job]), AuthModule, QueuesModule],
+  imports: [
+    SequelizeModule.forFeature([Job]),
+    AuthModule,
+    QueuesModule,
+    UserAiConfigModule,
+  ],
   controllers: [JobsController],
   providers: [
     JobsService,
