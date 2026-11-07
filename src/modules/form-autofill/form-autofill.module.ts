@@ -7,9 +7,15 @@ import { UserApplyProfileModule } from 'src/modules/user-apply-profile/user-appl
 import { FormAutofillAiService } from './services/form-autofill-ai.service';
 import { FormAutofillController } from './form-autofill.controller';
 import { FormAutofillService } from './form-autofill.service';
+import { UserAiConfigModule } from 'src/modules/user-ai-config/user-ai-config.module';
 
 @Module({
-  imports: [SequelizeModule.forFeature([Resume]), AuthModule, UserApplyProfileModule],
+  imports: [
+    SequelizeModule.forFeature([Resume]),
+    AuthModule,
+    UserApplyProfileModule,
+    UserAiConfigModule,
+  ],
   controllers: [FormAutofillController],
   providers: [FormAutofillService, FormAutofillAiService],
 })

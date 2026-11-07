@@ -10,12 +10,14 @@ import { JobAnalysisProcessor } from './processors/job-analysis.processor';
 import { JobAnalysisAiService } from './services/job-analysis-ai.service';
 import { JobAnalysisController } from './job-analysis.controller';
 import { JobAnalysisService } from './job-analysis.service';
+import { UserAiConfigModule } from 'src/modules/user-ai-config/user-ai-config.module';
 
 @Module({
   imports: [
     SequelizeModule.forFeature([Job, Resume, JobAnalysis]),
     AuthModule,
     QueuesModule,
+    UserAiConfigModule,
   ],
   controllers: [JobAnalysisController],
   providers: [JobAnalysisService, JobAnalysisAiService, JobAnalysisProcessor],

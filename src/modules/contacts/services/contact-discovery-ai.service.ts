@@ -1,13 +1,12 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import OpenAI from 'openai';
 
 import { RESUME_PARSE_AI_PROVIDER } from 'src/common/constant/resume-parse-ai.constant';
 import {
   CONTACT_DISCOVERY_AI_SYSTEM_PROMPT,
   buildContactDiscoveryUserMessage,
 } from 'src/common/constant/contact-discovery-ai.prompt';
+import { AiChatGateway } from 'src/modules/user-ai-config/ai-chat.gateway';
+import { UserAiCredentialsService } from 'src/modules/user-ai-config/user-ai-credentials.service';
 import {
   contactDiscoveryResultSchema,
   type ContactItem,
@@ -23,91 +22,38 @@ function stripCodeFences(text: string): string {
 export class ContactDiscoveryAiService {
   private readonly logger = new Logger(ContactDiscoveryAiService.name);
 
-  constructor(private readonly configService: ConfigService) {}
+  constructor(
+    private readonly userAiCredentials: UserAiCredentialsService,
+    private readonly aiChat: AiChatGateway,
+  ) {}
 
-  async discoverContacts(params: {
-    jobTitle: string;
-    companyName: string;
-    sourcePlatform: string;
-    sourceUrl: string | null;
-    jobDescription: string;
-    parsedJobJson: string | null;
-  }): Promise<ContactItem[]> {
-    const provider =
-      this.configService.get<number>('app.ai.resumeParseProvider') ??
-      RESUME_PARSE_AI_PROVIDER.OPENAI;
-
-    const raw =
-      provider === RESUME_PARSE_AI_PROVIDER.GEMINI
-        ? await this.withGemini(params)
-        : await this.withOpenAI(params);
-
-    return this.validateAndExtract(raw);
-  }
-
-  private async withOpenAI(params: {
-    jobTitle: string;
-    companyName: string;
-    sourcePlatform: string;
-    sourceUrl: string | null;
-    jobDescription: string;
-    parsedJobJson: string | null;
-  }): Promise<string> {
-    const apiKey = this.configService.get<string>('app.ai.openai.apiKey')?.trim() ?? '';
-    const model =
-      this.configService.get<string>('app.ai.openai.model')?.trim() ?? 'gpt-4o-mini';
-
-    if (!apiKey) {
-      throw new Error(
-        'OPENAI_API_KEY is missing. Set the key or switch provider to Gemini.',
-      );
-    }
-
-    const openai = new OpenAI({ apiKey });
-    const completion = await openai.chat.completions.create({
-      model,
+  async discoverContacts(
+    userId: number,
+    params: {
+      jobTitle: string;
+      companyName: string;
+      sourcePlatform: string;
+      sourceUrl: string | null;
+      jobDescription: string;
+      parsedJobJson: string | null;
+    },
+  ): Promise<ContactItem[]> {
+    const credentials = await this.userAiCredentials.requireForUser(userId);
+    const userEmail = await this.userAiCredentials.getUserEmail(userId);
+    const raw = await this.aiChat.completeJson({
+      credentials,
+      userId,
+      userEmail,
+      operation: 'contact-discovery',
+      systemPrompt: CONTACT_DISCOVERY_AI_SYSTEM_PROMPT,
+      userContent: buildContactDiscoveryUserMessage(params),
       temperature: 0.1,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: CONTACT_DISCOVERY_AI_SYSTEM_PROMPT },
-        { role: 'user', content: buildContactDiscoveryUserMessage(params) },
-      ],
     });
 
-    const raw = completion.choices[0]?.message?.content;
-    if (!raw) throw new Error('OpenAI returned empty content');
-    this.logger.debug(`OpenAI contact-discovery raw length=${raw.length}`);
-    return raw;
-  }
-
-  private async withGemini(params: {
-    jobTitle: string;
-    companyName: string;
-    sourcePlatform: string;
-    sourceUrl: string | null;
-    jobDescription: string;
-    parsedJobJson: string | null;
-  }): Promise<string> {
-    const apiKey = this.configService.get<string>('app.ai.gemini.apiKey')?.trim() ?? '';
-    const modelName =
-      this.configService.get<string>('app.ai.gemini.model')?.trim() ?? 'gemini-1.5-flash';
-
-    if (!apiKey) {
-      throw new Error('GEMINI_API_KEY is missing. Set the key or switch provider to OpenAI.');
-    }
-
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: modelName,
-      systemInstruction: CONTACT_DISCOVERY_AI_SYSTEM_PROMPT,
-      generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
-    });
-
-    const result = await model.generateContent(buildContactDiscoveryUserMessage(params));
-    const raw = result.response.text();
-    if (!raw) throw new Error('Gemini returned empty content');
-    this.logger.debug(`Gemini contact-discovery raw length=${raw.length}`);
-    return raw;
+    const provider =
+      credentials.provider === RESUME_PARSE_AI_PROVIDER.GEMINI ? 'gemini' : 'openai';
+    this.logger.debug(`${provider} contact-discovery raw length=${raw.length}`);
+    return this.validateAndExtract(raw);
   }
 
   private validateAndExtract(raw: string): ContactItem[] {

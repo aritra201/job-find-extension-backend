@@ -75,6 +75,7 @@ export class JobIntakeProcessingProcessor extends WorkerHost {
 
     try {
       const parsedJob = await this.jobIntakeAi.parseStructuredJob(
+        row.user_id,
         hints,
         normalized,
         sourceLen,

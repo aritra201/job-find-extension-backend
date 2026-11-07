@@ -79,7 +79,7 @@ export class JobAnalysisProcessor extends WorkerHost {
     const parsedJobJson = row.parsed_job ? JSON.stringify(row.parsed_job) : null;
 
     try {
-      const result = await this.jobAnalysisAi.analyzeMatch({
+      const result = await this.jobAnalysisAi.analyzeMatch(row.user_id, {
         jobTitle: row.title,
         companyName: row.company_name,
         jobDescription: row.description ?? '',

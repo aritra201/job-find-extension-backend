@@ -5,6 +5,7 @@ import { AppService } from './app.service';
 
 import appConfig from './config/app.config';
 import { DatabaseModule } from './database/database.module';
+import { RedisCoreModule } from './redis/redis-core.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { QueuesModule } from './modules/queues/queues.module';
 import { UserModule } from './modules/users/user.module';
@@ -18,6 +19,7 @@ import { UserApplyProfileModule } from './modules/user-apply-profile/user-apply-
 import { JobScrapingModule } from './modules/job-scraping/job-scraping.module';
 import { CountriesModule } from './modules/countries/countries.module';
 import { CitiesModule } from './modules/cities/cities.module';
+import { UserAiConfigModule } from './modules/user-ai-config/user-ai-config.module';
 
 @Module({
   imports: [
@@ -26,6 +28,7 @@ import { CitiesModule } from './modules/cities/cities.module';
       envFilePath: '.env',
       load: [appConfig],
     }),
+    RedisCoreModule,
     DatabaseModule,
     QueuesModule,
     AuthModule,
@@ -40,6 +43,7 @@ import { CitiesModule } from './modules/cities/cities.module';
     JobScrapingModule,
     CountriesModule,
     CitiesModule,
+    UserAiConfigModule,
   ],
   controllers: [AppController],
   providers: [AppService],

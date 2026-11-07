@@ -70,7 +70,7 @@ export class FormAutofillService {
       `Form autofill map: userId=${userId} fields=${dto.fields.length} hasProfile=${Boolean(applyProfile)}`,
     );
 
-    const rawFills = await this.formAutofillAi.mapFieldsToResume({
+    const rawFills = await this.formAutofillAi.mapFieldsToResume(userId, {
       resumeParsedJson: resumeJson,
       applyProfileJson: profileJson,
       fieldsJson,

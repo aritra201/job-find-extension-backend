@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -28,6 +29,7 @@ import {
   type S3BucketConfig,
 } from 'src/common/helpers/s3-bucket.helper';
 import { RESUME_ALLOWED_MIME_TYPES, RESUME_STATUS } from 'src/common/constant/resume.constant';
+import { UserAiCredentialsService } from 'src/modules/user-ai-config/user-ai-credentials.service';
 import type { UpdateResumeDto } from './dto/update-resume.dto';
 import type { ResumeStatus } from 'src/common/constant/resume.constant';
 
@@ -62,6 +64,7 @@ export class ResumesService {
     private readonly sequelize: Sequelize,
     @InjectQueue(QUEUE_NAMES.RESUME_PARSING)
     private readonly resumeParsningQueue: Queue,
+    private readonly userAiCredentials: UserAiCredentialsService,
   ) { }
 
   private getS3Config(): S3BucketConfig {
@@ -178,12 +181,51 @@ export class ResumesService {
       } as never,
     );
 
-    const parseJob = await this.resumeParsningQueue.add(RESUME_PARSING_JOBS.PARSE, { resumeId: row.id });
+    return this.toPublicDto(row);
+  }
+
+  /** User-triggered resume text extraction + AI parse (replaces automatic post-upload parse). */
+  async enqueueParse(
+    authorization: string | undefined,
+    id: number,
+  ): Promise<ResumePublicDto> {
+    const userId = await this.requireUserId(authorization);
+    const resume = await this.resumeModel.findOne({
+      where: { id, user_id: userId },
+    });
+    if (!resume) {
+      throw new NotFoundException('Resume not found');
+    }
+    if (resume.status === 'processing') {
+      throw new ConflictException('This resume is already being processed');
+    }
+    if (resume.status === 'parsed' && resume.parsed_data) {
+      throw new BadRequestException('This resume is already parsed');
+    }
+
+    await this.userAiCredentials.requireForUser(userId);
+
+    resume.parsed_data = null;
+    resume.raw_text = null;
+    resume.error_message = null;
+    resume.status = 'processing';
+    await resume.save();
+
+    let parseJob;
+    try {
+      parseJob = await this.resumeParsningQueue.add(RESUME_PARSING_JOBS.PARSE, {
+        resumeId: resume.id,
+      });
+    } catch (err) {
+      resume.status = RESUME_STATUS[0] as ResumeStatus;
+      await resume.save();
+      throw err;
+    }
     this.logger.log(
-      `Enqueued ${RESUME_PARSING_JOBS.PARSE} job id=${parseJob.id} for resumeId=${row.id} (Redis keys use prefix bull:${QUEUE_NAMES.RESUME_PARSING}:…)`,
+      `Enqueued ${RESUME_PARSING_JOBS.PARSE} job id=${parseJob.id} for resumeId=${resume.id}`,
     );
 
-    return this.toPublicDto(row);
+    return this.toPublicDto(await resume.reload());
   }
 
   async findAll(authorization: string | undefined): Promise<ResumePublicDto[]> {
@@ -301,11 +343,6 @@ export class ResumesService {
     resume.error_message = null;
     resume.version = resume.version + 1;
     await resume.save();
-
-    const parseJob = await this.resumeParsningQueue.add(RESUME_PARSING_JOBS.PARSE, { resumeId: resume.id });
-    this.logger.log(
-      `Enqueued ${RESUME_PARSING_JOBS.PARSE} job id=${parseJob.id} for resumeId=${resume.id}`,
-    );
 
     return this.toPublicDto(resume);
   }

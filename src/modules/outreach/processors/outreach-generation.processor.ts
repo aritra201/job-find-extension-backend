@@ -80,7 +80,7 @@ export class OutreachGenerationProcessor extends WorkerHost {
     }
 
     try {
-      const message = await this.outreachAi.generateMessage({
+      const message = await this.outreachAi.generateMessage(outreach.user_id, {
         type: outreach.type as OutreachMessageType,
         jobTitle: job.title,
         companyName: job.company_name,

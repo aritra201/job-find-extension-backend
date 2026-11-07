@@ -88,7 +88,7 @@ export class ContactsService {
     }
 
     this.logger.log(`Running contact discovery for jobId=${jobId}`);
-    const items = await this.contactDiscoveryAi.discoverContacts({
+    const items = await this.contactDiscoveryAi.discoverContacts(userId, {
       jobTitle: job.title,
       companyName: job.company_name,
       sourcePlatform: job.source_platform,
