@@ -4,6 +4,7 @@ import { RESUME_PARSE_AI_PROVIDER } from 'src/common/constant/resume-parse-ai.co
 import { RESUME_PARSE_AI_SYSTEM_PROMPT, buildResumeParseUserMessage } from 'src/common/constant/resume-parse-ai.prompt';
 import { AiChatGateway } from 'src/modules/user-ai-config/ai-chat.gateway';
 import { UserAiCredentialsService } from 'src/modules/user-ai-config/user-ai-credentials.service';
+import { normalizeParsedResumeUrls } from 'src/common/helpers/normalize-http-url.helper';
 import { parsedResumeFromAiSchema } from 'src/modules/resumes/schemas/parsed-resume.zod';
 
 function stripCodeFences(text: string): string {
@@ -67,8 +68,8 @@ export class ResumeParseAiService {
       );
     }
 
-    return {
-      ...checked.data,
+    const withMeta = {
+      ...(checked.data as Record<string, unknown>),
       meta: {
         parsed_at: new Date().toISOString(),
         provider,
@@ -76,5 +77,6 @@ export class ResumeParseAiService {
         source_char_count: sourceCharCount,
       },
     };
+    return normalizeParsedResumeUrls(withMeta);
   }
 }

@@ -1,9 +1,24 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/sequelize';
 
 import { AuthService } from 'src/modules/auth/auth.service';
+import { Resume } from 'src/modules/models/resume.entity';
 import { UserApplyProfile } from 'src/modules/models/user-apply-profile.entity';
 import type { UpsertApplyProfileDto } from './dto/upsert-apply-profile.dto';
+import {
+  mapParsedResumeToApplyProfile,
+  mergeApplyProfileSuggestion,
+  type ApplyProfileFieldPreview,
+} from './parsed-resume-apply-profile.mapper';
+
+export type ApplyProfileFromResumeSuggestionDto = {
+  resume_id: number;
+  file_name: string;
+  preview: ApplyProfileFieldPreview[];
+  suggestion: UpsertApplyProfileDto;
+  merged: UpsertApplyProfileDto;
+  existing_profile: ApplyProfilePublicDto | null;
+};
 
 export type ApplyProfilePublicDto = {
   user_id: number;
@@ -39,6 +54,8 @@ export class UserApplyProfileService {
     private readonly authService: AuthService,
     @InjectModel(UserApplyProfile)
     private readonly profileModel: typeof UserApplyProfile,
+    @InjectModel(Resume)
+    private readonly resumeModel: typeof Resume,
   ) {}
 
   private async requireUserId(authorization?: string): Promise<number> {
@@ -73,6 +90,89 @@ export class UserApplyProfileService {
       summary_note: (p.summary_note as string | null) ?? null,
       updated_at: p.updatedAt as Date,
     };
+  }
+
+  private dtoFromExisting(row: UserApplyProfile | null): UpsertApplyProfileDto | null {
+    if (!row) return null;
+    const d = this.toDto(row);
+    return {
+      current_company: d.current_company ?? undefined,
+      current_designation: d.current_designation ?? undefined,
+      total_experience_months: d.total_experience_months ?? undefined,
+      current_ctc: d.current_ctc ?? undefined,
+      current_ctc_currency: d.current_ctc_currency,
+      expected_ctc_min: d.expected_ctc_min ?? undefined,
+      expected_ctc_max: d.expected_ctc_max ?? undefined,
+      expected_ctc_currency: d.expected_ctc_currency,
+      notice_period_days: d.notice_period_days ?? undefined,
+      notice_period_label: d.notice_period_label ?? undefined,
+      current_city: d.current_city ?? undefined,
+      current_state: d.current_state ?? undefined,
+      current_country: d.current_country ?? undefined,
+      current_pincode: d.current_pincode ?? undefined,
+      preferred_locations: d.preferred_locations ?? [],
+      willing_to_relocate: d.willing_to_relocate ?? undefined,
+      work_mode_preference: d.work_mode_preference ?? undefined,
+      linkedin_url: d.linkedin_url ?? undefined,
+      github_url: d.github_url ?? undefined,
+      portfolio_url: d.portfolio_url ?? undefined,
+      summary_note: d.summary_note ?? undefined,
+    };
+  }
+
+  private async suggestFromParsedResumeRow(
+    userId: number,
+    resume: Resume,
+  ): Promise<ApplyProfileFromResumeSuggestionDto> {
+    if (resume.status !== 'parsed' || !resume.parsed_data) {
+      throw new BadRequestException(
+        'Resume must be parsed before mapping to apply profile. Run Extract first.',
+      );
+    }
+    const parsed = resume.parsed_data as Record<string, unknown>;
+    const { suggestion, preview } = mapParsedResumeToApplyProfile(parsed);
+    if (!preview.length) {
+      throw new BadRequestException('No mappable fields found in parsed resume data.');
+    }
+
+    const existingRow = await this.profileModel.findOne({ where: { user_id: userId } });
+    const existingDto = this.dtoFromExisting(existingRow);
+    const merged = mergeApplyProfileSuggestion(existingDto, suggestion, true);
+
+    return {
+      resume_id: resume.id,
+      file_name: resume.file_name,
+      preview,
+      suggestion,
+      merged,
+      existing_profile: existingRow ? this.toDto(existingRow) : null,
+    };
+  }
+
+  async suggestFromResumeId(
+    authorization: string | undefined,
+    resumeId: number,
+  ): Promise<ApplyProfileFromResumeSuggestionDto> {
+    const userId = await this.requireUserId(authorization);
+    const resume = await this.resumeModel.findOne({
+      where: { id: resumeId, user_id: userId },
+    });
+    if (!resume) throw new NotFoundException('Resume not found');
+    return this.suggestFromParsedResumeRow(userId, resume);
+  }
+
+  async suggestFromLatestParsedResume(
+    authorization: string | undefined,
+  ): Promise<ApplyProfileFromResumeSuggestionDto> {
+    const userId = await this.requireUserId(authorization);
+    const resume = await this.resumeModel.findOne({
+      where: { user_id: userId, status: 'parsed' },
+      order: [['updatedAt', 'DESC']],
+    });
+    if (!resume) {
+      throw new NotFoundException('No parsed resume found. Extract a resume first.');
+    }
+    return this.suggestFromParsedResumeRow(userId, resume);
   }
 
   async getProfile(authorization: string | undefined): Promise<ApplyProfilePublicDto | null> {

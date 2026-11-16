@@ -4,6 +4,7 @@ import { SequelizeModule } from '@nestjs/sequelize';
 import { AuthModule } from 'src/modules/auth/auth.module';
 import { QueuesModule } from 'src/modules/queues/queues.module';
 import { Job } from 'src/modules/models/job.entity';
+import { JobAnalysis } from 'src/modules/models/job-analysis.entity';
 import { JobIntakeBootRecovery } from './job-intake-boot-recovery.service';
 import { JobIntakeProcessingProcessor } from './processors/job-intake-processing.processor';
 import { JobsController } from './jobs.controller';
@@ -13,7 +14,7 @@ import { UserAiConfigModule } from 'src/modules/user-ai-config/user-ai-config.mo
 
 @Module({
   imports: [
-    SequelizeModule.forFeature([Job]),
+    SequelizeModule.forFeature([Job, JobAnalysis]),
     AuthModule,
     QueuesModule,
     UserAiConfigModule,

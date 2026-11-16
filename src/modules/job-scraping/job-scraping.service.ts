@@ -12,6 +12,8 @@ import type { JobScrapingRunsJobData } from 'src/common/constant/queues.constant
 import { JobSearchPreference } from 'src/modules/models/job-search-preference.entity';
 import { JobScrapeRun } from 'src/modules/models/job-scrape-run.entity';
 import { JobScrapeRunSource } from 'src/modules/models/job-scrape-run-source.entity';
+import { logUserAiOperationDev } from 'src/common/helpers/ai-dev-logger';
+import { UserAiCredentialsService } from 'src/modules/user-ai-config/user-ai-credentials.service';
 import type { StartScrapingDto } from './dto/start-scraping.dto';
 
 // ── Response shapes ───────────────────────────────────────────────────────────
@@ -56,6 +58,7 @@ export class JobScrapingService {
 
   constructor(
     private readonly authService: AuthService,
+    private readonly userAiCredentials: UserAiCredentialsService,
     @InjectModel(JobSearchPreference)
     private readonly preferenceModel: typeof JobSearchPreference,
     @InjectModel(JobScrapeRun)
@@ -116,6 +119,18 @@ export class JobScrapingService {
     dto: StartScrapingDto,
   ): Promise<ScrapeRunDto> {
     const userId = await this.requireUserId(authorization);
+
+    const activeCreds = await this.userAiCredentials.resolveForUser(userId);
+    if (activeCreds) {
+      const userEmail = await this.userAiCredentials.getUserEmail(userId);
+      logUserAiOperationDev({
+        userId,
+        userEmail,
+        operation: 'job-scraping-search',
+        aiProvider: activeCreds.provider,
+        apiKey: activeCreds.apiKey,
+      });
+    }
 
     if (!dto.board_tokens?.length && (!dto.sources || dto.sources.includes('greenhouse'))) {
       throw new BadRequestException(
