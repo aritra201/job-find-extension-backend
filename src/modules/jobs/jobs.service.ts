@@ -11,6 +11,7 @@ import { col, fn, Op, where } from 'sequelize';
 
 import { AuthService } from 'src/modules/auth/auth.service';
 import { Job } from 'src/modules/models/job.entity';
+import { JobAnalysis } from 'src/modules/models/job-analysis.entity';
 import type { JobStatus } from 'src/common/constant/job.constant';
 import {
   QUEUE_NAMES,
@@ -47,6 +48,8 @@ export type JobPublicDto = {
   updated_at: Date;
   /** True when intake matched an existing job (dedupe) instead of inserting a new row. */
   already_existed?: boolean;
+  analysis_status: string | null;
+  analysis_fit_score: number | null;
 };
 
 @Injectable()
@@ -57,6 +60,8 @@ export class JobsService {
     private readonly authService: AuthService,
     @InjectModel(Job)
     private readonly jobModel: typeof Job,
+    @InjectModel(JobAnalysis)
+    private readonly jobAnalysisModel: typeof JobAnalysis,
     @InjectQueue(QUEUE_NAMES.JOB_INTAKE_PROCESSING)
     private readonly jobIntakeQueue: Queue,
   ) {}
@@ -90,7 +95,41 @@ export class JobsService {
       applied_date: (plain.applied_date as Date | null) ?? null,
       created_at: plain.createdAt as Date,
       updated_at: plain.updatedAt as Date,
+      analysis_status: null,
+      analysis_fit_score: null,
     };
+  }
+
+  private async attachAnalysisSummaries(
+    userId: number,
+    items: JobPublicDto[],
+  ): Promise<JobPublicDto[]> {
+    if (!items.length) {
+      return items;
+    }
+    const jobIds = items.map((item) => item.id);
+    const analyses = await this.jobAnalysisModel.findAll({
+      where: {
+        user_id: userId,
+        job_id: { [Op.in]: jobIds },
+      },
+    });
+    const byJobId = new Map<number, JobAnalysis>();
+    for (const row of analyses) {
+      byJobId.set(row.job_id, row);
+    }
+    return items.map((item) => {
+      const analysis = byJobId.get(item.id);
+      if (!analysis) {
+        return { ...item, analysis_status: null, analysis_fit_score: null };
+      }
+      const plain = analysis.get({ plain: true }) as unknown as Record<string, unknown>;
+      return {
+        ...item,
+        analysis_status: (plain.status as string) ?? null,
+        analysis_fit_score: (plain.fit_score as number | null) ?? null,
+      };
+    });
   }
 
   private async requireUserId(authorization?: string): Promise<number> {
@@ -368,7 +407,8 @@ export class JobsService {
         where: { user_id: userId },
         order: [['createdAt', 'DESC']],
       });
-      return rows.map((r) => this.toResponse(r));
+      const items = rows.map((r) => this.toResponse(r));
+      return this.attachAnalysisSummaries(userId, items);
     }
 
     const page = Math.max(1, Number(query?.page || 1));
@@ -406,8 +446,11 @@ export class JobsService {
     const total = count as number;
     const total_pages = Math.max(1, Math.ceil(total / limit));
 
+    const items = rows.map((r) => this.toResponse(r));
+    const withAnalysis = await this.attachAnalysisSummaries(userId, items);
+
     return {
-      items: rows.map((r) => this.toResponse(r)),
+      items: withAnalysis,
       page,
       limit,
       total,
