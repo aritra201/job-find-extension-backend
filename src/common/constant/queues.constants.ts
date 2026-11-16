@@ -1,14 +1,14 @@
 export const QUEUE_NAMES = {
   RESUME_PARSING: 'resume-parsing',
   /** Normalize scraped job pages into structured JSON (post-intake). */
-  JOB_INTAKE_PROCESSING: 'job-intake-processing-dev',
-  JOB_ANALYSIS: 'job-analysis-dev',
-  OUTREACH_GENERATION: 'outreach-generation-dev',
-  COMPANY_ENRICHMENT: 'company-enrichment-dev',
+  JOB_INTAKE_PROCESSING: 'job-intake-processing',
+  JOB_ANALYSIS: 'job-analysis',
+  OUTREACH_GENERATION: 'outreach-generation',
+  COMPANY_ENRICHMENT: 'company-enrichment',
   /** Orchestrates one full job-scraping run (one job per run). */
-  JOB_SCRAPING_RUNS: 'job-scraping-runs-dev',
+  JOB_SCRAPING_RUNS: 'job-scraping-runs',
   /** Scrapes one source inside a run (one job per source per run). */
-  JOB_SCRAPING_SOURCE: 'job-scraping-source-dev',
+  JOB_SCRAPING_SOURCE: 'job-scraping-source',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];

@@ -107,6 +107,70 @@ export abstract class PlaywrightScraperBase {
   }
 
   /**
+   * Naukri/Indeed/LinkedIn often never reach networkidle (analytics, ads).
+   * Prefer domcontentloaded + short Cloudflare/challenge wait.
+   */
+  protected async gotoPage(
+    page: Page,
+    url: string,
+    opts: { timeoutMs?: number; label?: string } = {},
+  ): Promise<void> {
+    const timeout = opts.timeoutMs ?? 45_000;
+    try {
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `${opts.label ?? 'goto'}: domcontentloaded timed out for ${url} — ${msg.slice(0, 120)}`,
+      );
+      if (!page.url() || page.url() === 'about:blank') {
+        throw err;
+      }
+    }
+    await this.waitForCloudflare(page);
+  }
+
+  protected async waitForCloudflare(page: Page, maxWaitMs = 25_000): Promise<void> {
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline) {
+      const title = (await page.title()).toLowerCase();
+      const hint = await page
+        .evaluate(() => (document.body?.innerText ?? '').slice(0, 280).toLowerCase())
+        .catch(() => '');
+      const challenge =
+        title.includes('just a moment') ||
+        title.includes('attention required') ||
+        hint.includes('checking your browser') ||
+        hint.includes('verify you are human');
+      if (!challenge) {
+        return;
+      }
+      await this.delay(900);
+    }
+  }
+
+  protected async dismissCookieBanner(page: Page): Promise<void> {
+    const selectors = [
+      'button#onetrust-accept-btn-handler',
+      'button[id*="accept" i]',
+      'button:has-text("Accept")',
+      'button:has-text("Accept all")',
+    ];
+    for (const sel of selectors) {
+      try {
+        const loc = page.locator(sel).first();
+        if (await loc.isVisible({ timeout: 1_500 })) {
+          await loc.click({ timeout: 2_000 });
+          await this.delay(400);
+          return;
+        }
+      } catch {
+        /* next */
+      }
+    }
+  }
+
+  /**
    * Open a detail page in a new tab, extract text matching any of the provided
    * CSS selectors, then close the tab.  Returns empty string on failure.
    */

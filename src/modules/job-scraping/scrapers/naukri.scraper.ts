@@ -60,29 +60,34 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
 
     const browser = await this.launchBrowser();
     try {
-      const ctx  = await this.newContext(browser);
-      const page = await this.newPage(ctx);
-
-      // ── Step 1: Visit homepage — stealth plugin + extra wait passes Cloudflare ─
-      this.logger.log('Naukri: loading homepage for Cloudflare session…');
-      await page.goto('https://www.naukri.com', {
-        waitUntil: 'networkidle',
-        timeout: 45_000,
+      const ctx = await this.newContext(browser, {
+        locale: 'en-IN',
+        timezoneId: 'Asia/Kolkata',
+        acceptLanguage: 'en-IN,en;q=0.9',
       });
+      const page = await this.newPage(ctx);
+      const searchUrl = this.buildSearchUrl(criteria);
 
-      // Wait up to 8 s for Cloudflare "Just a moment" challenge to clear
+      // ── Step 1: Session cookies (never use networkidle — analytics never idle) ─
+      this.logger.log('Naukri: loading homepage for Cloudflare session…');
       try {
-        await page.waitForFunction(
-          () => !document.title.toLowerCase().includes('just a moment'),
-          { timeout: 8_000 },
+        await this.gotoPage(page, 'https://www.naukri.com', {
+          timeoutMs: 55_000,
+          label: 'Naukri homepage',
+        });
+      } catch (err) {
+        this.logger.warn(
+          `Naukri homepage failed (${err instanceof Error ? err.message : String(err)}) — trying search page`,
         );
-      } catch { /* timed out — check title below */ }
+        await this.gotoPage(page, searchUrl, { timeoutMs: 40_000, label: 'Naukri search (session)' });
+      }
 
-      await this.randomDelay(1500, 2500);
+      await this.dismissCookieBanner(page);
+      await this.randomDelay(1200, 2000);
 
       const homeTitle = await page.title();
       if (homeTitle.toLowerCase().includes('access denied')) {
-        this.logger.warn(`Naukri: Cloudflare blocked homepage (title="${homeTitle}")`);
+        this.logger.warn(`Naukri: Cloudflare blocked (title="${homeTitle}")`);
         return [];
       }
 
@@ -95,14 +100,14 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
         }
         this.logger.warn('Naukri API returned 0 results — trying DOM scrape');
       } catch (err) {
-        this.logger.warn(`Naukri in-page API failed (${err instanceof Error ? err.message : String(err)}) — trying DOM scrape`);
+        this.logger.warn(
+          `Naukri in-page API failed (${err instanceof Error ? err.message : String(err)}) — trying DOM scrape`,
+        );
       }
 
       // ── Step 3: Navigate to search page and scrape DOM ─────────────────────
-      const searchUrl = this.buildSearchUrl(criteria);
       this.logger.log(`Naukri DOM → ${searchUrl}`);
-      // domcontentloaded — search page fires analytics forever so networkidle never resolves
-      await page.goto(searchUrl, { waitUntil: 'domcontentloaded', timeout: 35_000 });
+      await this.gotoPage(page, searchUrl, { timeoutMs: 40_000, label: 'Naukri search' });
       await page.evaluate(() => window.scrollTo(0, 500));
       await this.delay(1500);
       await page.evaluate(() => window.scrollTo(0, 1000));
@@ -238,13 +243,15 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
     const candidates = [
       'article.jobTuple',
       '.cust-job-tuple',
+      'div.srp-jobtuple-wrapper',
       'article[class*="tuple"]',
       '[data-job-id]',
       'div[class*="jobtuple"]',
+      '.list article',
     ];
     for (const sel of candidates) {
       try {
-        await page.waitForSelector(sel, { timeout: 4_000 });
+        await page.waitForSelector(sel, { timeout: 6_000 });
         return sel;
       } catch { /* try next */ }
     }

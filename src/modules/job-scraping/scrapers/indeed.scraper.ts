@@ -4,9 +4,7 @@ import type { ScraperAdapter, ScraperCriteria, RawScrapedJob } from './scraper.i
 import { PlaywrightScraperBase } from './playwright-base.scraper';
 
 /**
- * Scrapes Indeed.com job search results using Playwright.
- * Collects cards from the search page, then visits each detail URL to get the
- * full job description from #jobDescriptionText.
+ * Scrapes Indeed job search (regional host, e.g. in.indeed.com for India).
  */
 @Injectable()
 export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapter {
@@ -14,6 +12,15 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
     '#jobDescriptionText',
     '.jobsearch-jobDescriptionText',
     '[class*="jobDescriptionContent"]',
+    '#job-description',
+  ];
+
+  private static readonly CARD_WAIT_SELECTORS = [
+    'div.job_seen_beacon',
+    'a[data-jk]',
+    'div[data-testid="job-card"]',
+    '.jobsearch-ResultsList li',
+    'td.resultContent',
   ];
 
   constructor(private readonly configService: ConfigService) {
@@ -21,55 +28,120 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
   }
 
   async scrape(criteria: ScraperCriteria, _boardTokens: string[]): Promise<RawScrapedJob[]> {
-    const url = this.buildUrl(criteria);
+    const base = this.indeedSiteBase(criteria);
+    const url = this.buildUrl(criteria, base);
     this.logger.log(`Indeed → ${url}`);
 
     const browser = await this.launchBrowser();
     try {
-      const ctx = await this.newContext(browser);
+      const india = base.includes('in.indeed');
+      const ctx = await this.newContext(browser, india
+        ? {
+            locale: 'en-IN',
+            timezoneId: 'Asia/Kolkata',
+            acceptLanguage: 'en-IN,en;q=0.9',
+          }
+        : {});
       const page = await this.newPage(ctx);
 
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await this.gotoPage(page, url, { timeoutMs: 40_000, label: 'Indeed search' });
+      await this.dismissCookieBanner(page);
 
-      try {
-        await page.waitForSelector(
-          'div.job_seen_beacon, div[data-jk], td.resultContent',
-          { timeout: 15_000 },
+      const cardSel = await this.waitForAnySelector(page, IndeedScraper.CARD_WAIT_SELECTORS, 18_000);
+      if (!cardSel) {
+        const title = await page.title();
+        const urlNow = page.url();
+        this.logger.warn(
+          `Indeed: no job cards (title="${title}", url="${urlNow}" — blocked, consent, or no results)`,
         );
-      } catch {
-        this.logger.warn('Indeed: no job cards found (blocked or no results)');
         return [];
       }
 
-      await this.randomDelay(1500, 2500);
+      await this.randomDelay(1200, 2200);
 
-      const cards = await page.evaluate((limit: number) => {
-        const results: Array<{
-          title: string; company: string; location: string;
-          snippet: string; url: string; id: string;
-        }> = [];
+      const viewBase = `${base}/viewjob`;
+      const cards = await page.evaluate(
+        ({ limit, viewJobBase }: { limit: number; viewJobBase: string }) => {
+          const seen = new Set<string>();
+          const results: Array<{
+            title: string;
+            company: string;
+            location: string;
+            snippet: string;
+            url: string;
+            id: string;
+          }> = [];
 
-        for (const card of Array.from(
-          document.querySelectorAll('div.job_seen_beacon, div[data-jk]'),
-        ).slice(0, limit)) {
-          const jk = card.getAttribute('data-jk') ?? '';
-          const titleEl = card.querySelector('h2.jobTitle a, h2.jobTitle span[title]');
-          const title = titleEl?.getAttribute('title') ?? titleEl?.textContent?.trim() ?? '';
-          const company =
-            card.querySelector('span.companyName, [data-testid="company-name"]')?.textContent?.trim() ?? '';
-          const location =
-            card.querySelector('div.companyLocation, [data-testid="text-location"]')?.textContent?.trim() ?? '';
-          const snippet =
-            card.querySelector('.job-snippet, ul.jobCardShelfItem')?.textContent?.trim() ?? '';
-          const linkEl = card.querySelector('h2.jobTitle a') as HTMLAnchorElement | null;
-          const href = linkEl?.href ?? (jk ? `https://www.indeed.com/viewjob?jk=${jk}` : '');
+          const nodes = Array.from(
+            document.querySelectorAll(
+              '[data-jk], div.job_seen_beacon, div[data-testid="job-card"], td.resultContent',
+            ),
+          );
 
-          if (title && company && href) {
-            results.push({ title, company, location, snippet, url: href, id: jk || href });
+          for (const node of nodes) {
+            if (results.length >= limit) break;
+            const el = node as HTMLElement;
+            const jk =
+              el.getAttribute('data-jk') ??
+              el.querySelector('[data-jk]')?.getAttribute('data-jk') ??
+              '';
+            if (!jk || seen.has(jk)) continue;
+            seen.add(jk);
+
+            const root =
+              el.closest('div.job_seen_beacon') ??
+              el.closest('td.resultContent') ??
+              el.closest('div[data-testid="job-card"]') ??
+              el;
+
+            const titleEl = root.querySelector(
+              'h2.jobTitle a, h2.jobTitle span[title], a[data-jk] span[title], [data-testid="job-title"]',
+            );
+            const title =
+              titleEl?.getAttribute('title')?.trim() ??
+              titleEl?.textContent?.trim() ??
+              root.querySelector('h2')?.textContent?.trim() ??
+              '';
+
+            const company =
+              root.querySelector('span.companyName, [data-testid="company-name"], [data-testid="text-company"]')
+                ?.textContent?.trim() ?? '';
+
+            const location =
+              root.querySelector(
+                'div.companyLocation, [data-testid="text-location"], [data-testid="job-location"]',
+              )?.textContent?.trim() ?? '';
+
+            const snippet =
+              root.querySelector('.job-snippet, ul.jobCardShelfItem, [data-testid="job-snippet"]')
+                ?.textContent?.trim() ?? '';
+
+            const linkEl = root.querySelector('h2.jobTitle a, a[data-jk]') as HTMLAnchorElement | null;
+            const href =
+              linkEl?.href?.startsWith('http')
+                ? linkEl.href
+                : `${viewJobBase}?jk=${jk}`;
+
+            if (title && href) {
+              results.push({
+                title,
+                company: company || 'Unknown',
+                location,
+                snippet,
+                url: href,
+                id: jk,
+              });
+            }
           }
-        }
-        return results;
-      }, criteria.result_limit);
+          return results;
+        },
+        { limit: criteria.result_limit, viewJobBase: viewBase },
+      );
+
+      if (!cards.length) {
+        this.logger.warn('Indeed: cards matched selector but parsing yielded 0 jobs');
+        return [];
+      }
 
       this.logger.log(`Indeed: ${cards.length} cards — fetching descriptions`);
 
@@ -80,13 +152,14 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
           card.url,
           IndeedScraper.DESCRIPTION_SELECTORS,
         );
-        await this.randomDelay(800, 1500);
+        await this.randomDelay(700, 1400);
 
         jobs.push({
           title: card.title.slice(0, 500),
           company_name: card.company.slice(0, 500),
           location: card.location || null,
-          description: desc || card.snippet || `${card.title} at ${card.company}. Visit: ${card.url}`,
+          description:
+            desc || card.snippet || `${card.title} at ${card.company}. Visit: ${card.url}`,
           source_url: card.url,
           employment_type: null,
           external_id: card.id,
@@ -100,27 +173,59 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
     }
   }
 
-  private buildUrl(c: ScraperCriteria): string {
+  private async waitForAnySelector(page: import('playwright').Page, selectors: string[], timeoutMs: number): Promise<string | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      for (const sel of selectors) {
+        try {
+          const count = await page.locator(sel).count();
+          if (count > 0) return sel;
+        } catch {
+          /* try next */
+        }
+      }
+      await this.delay(400);
+    }
+    return null;
+  }
+
+  /** Regional Indeed host from country (India → in.indeed.com). */
+  private indeedSiteBase(c: ScraperCriteria): string {
+    const country = (c.country ?? '').trim().toLowerCase();
+    if (country === 'india') return 'https://in.indeed.com';
+    if (country === 'united states' || country === 'usa' || country === 'us') {
+      return 'https://www.indeed.com';
+    }
+    if (country === 'united kingdom' || country === 'uk' || country === 'great britain') {
+      return 'https://uk.indeed.com';
+    }
+    if (country === 'canada') return 'https://ca.indeed.com';
+    if (country === 'australia') return 'https://au.indeed.com';
+    // Default India when country omitted (matches typical Naukri/India searches)
+    if (!country) return 'https://in.indeed.com';
+    return 'https://www.indeed.com';
+  }
+
+  private buildUrl(c: ScraperCriteria, base: string): string {
     const p = new URLSearchParams();
-    const q = c.experience_min_years
-      ? `${c.role} ${c.experience_min_years}+ years`
-      : c.role;
-    p.set('q', q);
-    if (c.location) p.set('l', c.location);
+    p.set('q', c.role.trim());
+    const loc = [c.location, c.country === 'India' ? null : c.country].filter(Boolean).join(', ');
+    if (loc) p.set('l', loc);
+    else if ((c.country ?? '').toLowerCase() === 'india') p.set('l', 'India');
+
     if (c.work_mode === 'remote') p.set('sc', '0kf:attr(DSQF7);');
     const fromage = this.fromageParam(c.date_posted);
     if (fromage) p.set('fromage', fromage);
-    return `https://www.indeed.com/jobs?${p}`;
+    return `${base}/jobs?${p}`;
   }
 
-  /** Indeed fromage (days since posting) */
   private fromageParam(dp: string | null): string {
     if (!dp) return '';
     const map: Record<string, string> = {
       '24h': '1',
-      '3d':  '3',
-      '7d':  '7',
-      '30d': '14',   // Indeed max is 14
+      '3d': '3',
+      '7d': '7',
+      '30d': '14',
     };
     return map[dp] ?? '';
   }
