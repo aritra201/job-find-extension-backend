@@ -106,6 +106,17 @@ export abstract class PlaywrightScraperBase {
     return this.delay(min + Math.random() * (max - min));
   }
 
+  /** Hard cap so a single detail fetch cannot hang the whole scrape run. */
+  protected withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<T>((resolve) => {
+      timer = setTimeout(() => resolve(fallback), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
   /**
    * Naukri/Indeed/LinkedIn often never reach networkidle (analytics, ads).
    * Prefer domcontentloaded + short Cloudflare/challenge wait.
@@ -130,6 +141,28 @@ export abstract class PlaywrightScraperBase {
     await this.stabilizePageAfterNavigation(page);
     await this.waitForCloudflare(page);
     await this.stabilizePageAfterNavigation(page, 10_000);
+  }
+
+  /** Job detail pages: shorter waits — full gotoPage() per card was taking minutes. */
+  protected async gotoJobDetailPage(
+    page: Page,
+    url: string,
+    opts: { timeoutMs?: number; label?: string } = {},
+  ): Promise<void> {
+    const timeout = opts.timeoutMs ?? 28_000;
+    try {
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `${opts.label ?? 'job detail'}: domcontentloaded timed out for ${url} — ${msg.slice(0, 120)}`,
+      );
+      if (!page.url() || page.url() === 'about:blank') {
+        throw err;
+      }
+    }
+    await this.waitForCloudflare(page, 12_000);
+    await this.stabilizePageAfterNavigation(page, 5_000);
   }
 
   /**
@@ -225,7 +258,9 @@ export abstract class PlaywrightScraperBase {
     let page: Page | null = null;
     try {
       page = await ctx.newPage();
-      await this.gotoPage(page, url, { timeoutMs, label: 'job detail' });
+      page.setDefaultTimeout(Math.min(timeoutMs, 25_000));
+      page.setDefaultNavigationTimeout(timeoutMs);
+      await this.gotoJobDetailPage(page, url, { timeoutMs, label: 'job detail' });
       await this.dismissCookieBanner(page);
 
       try {
@@ -233,8 +268,8 @@ export abstract class PlaywrightScraperBase {
       } catch (err) {
         if (!this.isDestroyedContextError(err)) throw err;
       }
-      await this.stabilizePageAfterNavigation(page, 8_000);
-      await this.delay(500);
+      await this.stabilizePageAfterNavigation(page, 4_000);
+      await this.delay(350);
 
       const extractFn = ({ sels, min }: { sels: string[]; min: number }) => {
         for (const sel of sels) {
@@ -258,14 +293,14 @@ export abstract class PlaywrightScraperBase {
       };
 
       let fromScript = '';
-      for (let attempt = 0; attempt < 5; attempt++) {
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          await this.stabilizePageAfterNavigation(page, 10_000);
+          await this.stabilizePageAfterNavigation(page, 5_000);
           fromScript = await page.evaluate(extractFn, { sels: selectors, min: minChars });
           break;
         } catch (err) {
-          if (attempt < 4 && this.isDestroyedContextError(err)) {
-            await this.delay(450 + attempt * 400);
+          if (attempt < 1 && this.isDestroyedContextError(err)) {
+            await this.delay(400);
             continue;
           }
           throw err;
@@ -277,19 +312,19 @@ export abstract class PlaywrightScraperBase {
       }
 
       for (const sel of selectors) {
-        for (let attempt = 0; attempt < 4; attempt++) {
+        for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            await this.stabilizePageAfterNavigation(page, 8_000);
-            await page.waitForSelector(sel, { timeout: 7_000 });
-            const text = await page.locator(sel).first().innerText({ timeout: 6_000 });
+            await this.stabilizePageAfterNavigation(page, 4_000);
+            await page.waitForSelector(sel, { timeout: 5_000 });
+            const text = await page.locator(sel).first().innerText({ timeout: 4_000 });
             const trimmed = text.replace(/\s+/g, ' ').trim();
             if (trimmed.length >= minChars) {
               return trimmed.slice(0, 500_000);
             }
             break;
           } catch (err) {
-            if (attempt < 3 && this.isDestroyedContextError(err)) {
-              await this.delay(400 + attempt * 350);
+            if (attempt < 1 && this.isDestroyedContextError(err)) {
+              await this.delay(350);
               continue;
             }
             break;

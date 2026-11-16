@@ -18,7 +18,13 @@ import { NaukriScraper } from '../scrapers/naukri.scraper';
 import { IndeedScraper } from '../scrapers/indeed.scraper';
 import type { ScraperAdapter, ScraperCriteria } from '../scrapers/scraper.interface';
 
-@Processor(QUEUE_NAMES.JOB_SCRAPING_SOURCE, { concurrency: 1 })
+const SOURCE_SCRAPE_TIMEOUT_MS = 16 * 60 * 1000;
+
+@Processor(QUEUE_NAMES.JOB_SCRAPING_SOURCE, {
+  concurrency: 1,
+  lockDuration: SOURCE_SCRAPE_TIMEOUT_MS + 60_000,
+  maxStalledCount: 1,
+})
 export class JobScrapingSourceProcessor extends WorkerHost {
   private readonly logger = new Logger(JobScrapingSourceProcessor.name);
 
@@ -81,7 +87,7 @@ export class JobScrapingSourceProcessor extends WorkerHost {
     let failed = 0;
 
     try {
-      const rawJobs = await this.pickScraper(sourceName).scrape(criteria, boardTokens);
+      const rawJobs = await this.scrapeWithTimeout(sourceName, criteria, boardTokens);
       found = rawJobs.length;
 
       for (const raw of rawJobs) {
@@ -144,6 +150,33 @@ export class JobScrapingSourceProcessor extends WorkerHost {
       throw err;
     } finally {
       await this.updateRunAggregates(runId);
+    }
+  }
+
+  private async scrapeWithTimeout(
+    sourceName: string,
+    criteria: ScraperCriteria,
+    boardTokens: string[],
+  ) {
+    const scraper = this.pickScraper(sourceName);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        scraper.scrape(criteria, boardTokens),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  `Scrape timed out after ${Math.round(SOURCE_SCRAPE_TIMEOUT_MS / 60_000)} minutes (${sourceName})`,
+                ),
+              ),
+            SOURCE_SCRAPE_TIMEOUT_MS,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
