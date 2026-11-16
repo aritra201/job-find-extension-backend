@@ -11,9 +11,13 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
   private static readonly DESCRIPTION_SELECTORS = [
     '#jobDescriptionText',
     '.jobsearch-jobDescriptionText',
+    '[id*="jobDescriptionText"]',
     '[class*="jobDescriptionContent"]',
     '#job-description',
+    '.jobsearch-JobComponent-description',
   ];
+
+  private static readonly MIN_DESC_CHARS = 200;
 
   private static readonly CARD_WAIT_SELECTORS = [
     'div.job_seen_beacon',
@@ -147,11 +151,24 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
 
       const jobs: RawScrapedJob[] = [];
       for (const card of cards) {
-        const desc = await this.fetchPageDescription(
+        const viewUrl = this.normalizeIndeedViewUrl(card.url, card.id, base);
+        let desc = await this.fetchPageDescription(
           ctx,
-          card.url,
+          viewUrl,
           IndeedScraper.DESCRIPTION_SELECTORS,
+          28_000,
+          IndeedScraper.MIN_DESC_CHARS,
         );
+        if (desc.length < IndeedScraper.MIN_DESC_CHARS && viewUrl !== card.url) {
+          const alt = await this.fetchPageDescription(
+            ctx,
+            card.url,
+            IndeedScraper.DESCRIPTION_SELECTORS,
+            28_000,
+            IndeedScraper.MIN_DESC_CHARS,
+          );
+          if (alt.length > desc.length) desc = alt;
+        }
         await this.randomDelay(700, 1400);
 
         jobs.push({
@@ -160,7 +177,7 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
           location: card.location || null,
           description:
             desc || card.snippet || `${card.title} at ${card.company}. Visit: ${card.url}`,
-          source_url: card.url,
+          source_url: viewUrl,
           employment_type: null,
           external_id: card.id,
         });
@@ -217,6 +234,15 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
     const fromage = this.fromageParam(c.date_posted);
     if (fromage) p.set('fromage', fromage);
     return `${base}/jobs?${p}`;
+  }
+
+  private normalizeIndeedViewUrl(href: string, jk: string, base: string): string {
+    if (jk) {
+      const params = new URLSearchParams({ jk, from: 'serp', vjs: '3' });
+      return `${base}/viewjob?${params.toString()}`;
+    }
+    if (href.startsWith('http')) return href;
+    return `${base}${href.startsWith('/') ? '' : '/'}${href}`;
   }
 
   private fromageParam(dp: string | null): string {
