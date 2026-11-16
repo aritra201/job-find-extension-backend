@@ -9,7 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomInt, timingSafeEqual } from 'crypto';
 import { InjectModel } from '@nestjs/sequelize';
-import { col, fn, where } from 'sequelize';
+import { col, fn, where, type Transaction } from 'sequelize';
 import type Redis from 'ioredis';
 import { RefreshToken } from '../models/refresh-token.entity';
 import { User } from '../models/user.entity';
@@ -245,19 +245,25 @@ export class AuthService {
         );
     }
 
-    private async createRefreshTokenRecord(user: any): Promise<string> {
+    private async createRefreshTokenRecord(
+        user: any,
+        transaction?: Transaction,
+    ): Promise<string> {
         const { refreshExpiresInSeconds } = this.jwtConfig;
         const refreshToken = this.signRefreshToken(user);
         const token_hash = this.hashRefreshToken(refreshToken);
         const expires_at = new Date(Date.now() + refreshExpiresInSeconds * 1000);
 
-        await this.refreshTokenModel.create({
-            user_id: user.id,
-            token_hash,
-            expires_at,
-            is_revoked: false,
-            revoked_at: null,
-        } as any);
+        await this.refreshTokenModel.create(
+            {
+                user_id: user.id,
+                token_hash,
+                expires_at,
+                is_revoked: false,
+                revoked_at: null,
+            } as any,
+            transaction ? { transaction } : undefined,
+        );
 
         return refreshToken;
     }
@@ -553,18 +559,15 @@ export class AuthService {
             where: { user_id: userId, token_hash },
         });
 
-        if (!record || record.is_revoked) {
+        if (!record) {
+            throw new UnauthorizedException('Refresh token not recognized');
+        }
+        if (record.is_revoked) {
             throw new UnauthorizedException('Refresh token revoked');
         }
-
         if (record.expires_at && record.expires_at.getTime() <= Date.now()) {
             throw new UnauthorizedException('Refresh token expired');
         }
-
-        // Revoke the used refresh token (rotation).
-        record.is_revoked = true;
-        record.revoked_at = new Date();
-        await record.save();
 
         const user = await this.userModel.findByPk(userId);
         if (!user) throw new UnauthorizedException('User not found');
@@ -572,11 +575,45 @@ export class AuthService {
             throw new UnauthorizedException('Please verify your email address before continuing');
         }
 
-        // Keep single-active refresh tokens.
-        await this.rotateRefreshTokensForUser(userId);
+        const sequelize = this.refreshTokenModel.sequelize;
+        if (!sequelize) {
+            throw new UnauthorizedException('Auth store unavailable');
+        }
+
+        let refreshToken: string;
+        try {
+            refreshToken = await sequelize.transaction(async (transaction) => {
+                const [consumed] = await this.refreshTokenModel.update(
+                    { is_revoked: true, revoked_at: new Date() },
+                    {
+                        where: { user_id: userId, token_hash, is_revoked: false },
+                        transaction,
+                    },
+                );
+                if (!consumed) {
+                    throw new UnauthorizedException(
+                        'Refresh token revoked or already used',
+                    );
+                }
+
+                await this.refreshTokenModel.update(
+                    { is_revoked: true, revoked_at: new Date() },
+                    { where: { user_id: userId, is_revoked: false }, transaction },
+                );
+
+                return this.createRefreshTokenRecord(user, transaction);
+            });
+        } catch (err) {
+            if (err instanceof UnauthorizedException) {
+                throw err;
+            }
+            this.logger.error(
+                `Refresh transaction failed for userId=${userId}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            throw new UnauthorizedException('Could not refresh session');
+        }
 
         const accessToken = this.signAccessToken(user);
-        const refreshToken = await this.createRefreshTokenRecord(user);
 
         return {
             user: publicUser(user),
