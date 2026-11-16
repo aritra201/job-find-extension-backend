@@ -127,13 +127,55 @@ export abstract class PlaywrightScraperBase {
         throw err;
       }
     }
+    await this.stabilizePageAfterNavigation(page);
     await this.waitForCloudflare(page);
+    await this.stabilizePageAfterNavigation(page, 10_000);
+  }
+
+  /**
+   * Indeed/Naukri detail pages often redirect after first paint; wait until URL is stable.
+   */
+  protected async stabilizePageAfterNavigation(page: Page, maxWaitMs = 14_000): Promise<void> {
+    const deadline = Date.now() + maxWaitMs;
+    let lastUrl = page.url();
+    let stableMs = 0;
+
+    while (Date.now() < deadline) {
+      try {
+        await page.waitForLoadState('domcontentloaded', { timeout: 2_500 });
+      } catch {
+        /* redirect in flight */
+      }
+
+      await this.delay(250);
+      const url = page.url();
+      if (url !== lastUrl) {
+        lastUrl = url;
+        stableMs = 0;
+        continue;
+      }
+      stableMs += 250;
+      if (stableMs >= 900) {
+        return;
+      }
+    }
+  }
+
+  protected isDestroyedContextError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return /Execution context was destroyed|navigation|Target (page|closed)/i.test(msg);
   }
 
   protected async waitForCloudflare(page: Page, maxWaitMs = 25_000): Promise<void> {
     const deadline = Date.now() + maxWaitMs;
     while (Date.now() < deadline) {
-      const title = (await page.title()).toLowerCase();
+      let title = '';
+      try {
+        title = (await page.title()).toLowerCase();
+      } catch {
+        await this.delay(400);
+        continue;
+      }
       const hint = await page
         .evaluate(() => (document.body?.innerText ?? '').slice(0, 280).toLowerCase())
         .catch(() => '');
@@ -171,29 +213,87 @@ export abstract class PlaywrightScraperBase {
   }
 
   /**
-   * Open a detail page in a new tab, extract text matching any of the provided
-   * CSS selectors, then close the tab.  Returns empty string on failure.
+   * Open a job detail page and extract the full description (not SRP snippets).
    */
   protected async fetchPageDescription(
     ctx: BrowserContext,
     url: string,
     selectors: string[],
-    timeoutMs = 12_000,
+    timeoutMs = 22_000,
+    minChars = 200,
   ): Promise<string> {
     let page: Page | null = null;
     try {
       page = await ctx.newPage();
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+      await this.gotoPage(page, url, { timeoutMs, label: 'job detail' });
+      await this.dismissCookieBanner(page);
+
+      try {
+        await page.evaluate(() => window.scrollTo(0, 500));
+      } catch (err) {
+        if (!this.isDestroyedContextError(err)) throw err;
+      }
+      await this.stabilizePageAfterNavigation(page, 8_000);
+      await this.delay(500);
+
+      const extractFn = ({ sels, min }: { sels: string[]; min: number }) => {
+        for (const sel of sels) {
+          for (const el of Array.from(document.querySelectorAll(sel))) {
+            const text = (el as HTMLElement).innerText?.replace(/\s+/g, ' ').trim() ?? '';
+            if (text.length >= min) return text;
+          }
+        }
+        const heading = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5')).find((h) =>
+          /job description|description du poste/i.test((h.textContent ?? '').trim()),
+        );
+        if (heading) {
+          const block =
+            heading.closest('section') ??
+            heading.parentElement?.parentElement ??
+            heading.parentElement;
+          const text = block?.innerText?.replace(/\s+/g, ' ').trim() ?? '';
+          if (text.length >= min) return text;
+        }
+        return '';
+      };
+
+      let fromScript = '';
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          await this.stabilizePageAfterNavigation(page, 10_000);
+          fromScript = await page.evaluate(extractFn, { sels: selectors, min: minChars });
+          break;
+        } catch (err) {
+          if (attempt < 4 && this.isDestroyedContextError(err)) {
+            await this.delay(450 + attempt * 400);
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (fromScript.length >= minChars) {
+        return fromScript.slice(0, 500_000);
+      }
 
       for (const sel of selectors) {
-        try {
-          await page.waitForSelector(sel, { timeout: 5_000 });
-          const text = await page.textContent(sel);
-          if (text && text.trim().length > 80) {
-            return text.trim().slice(0, 500_000);
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            await this.stabilizePageAfterNavigation(page, 8_000);
+            await page.waitForSelector(sel, { timeout: 7_000 });
+            const text = await page.locator(sel).first().innerText({ timeout: 6_000 });
+            const trimmed = text.replace(/\s+/g, ' ').trim();
+            if (trimmed.length >= minChars) {
+              return trimmed.slice(0, 500_000);
+            }
+            break;
+          } catch (err) {
+            if (attempt < 3 && this.isDestroyedContextError(err)) {
+              await this.delay(400 + attempt * 350);
+              continue;
+            }
+            break;
           }
-        } catch {
-          // try next selector
         }
       }
     } catch (err) {

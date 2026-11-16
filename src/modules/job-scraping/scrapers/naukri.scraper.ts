@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Page } from 'playwright';
+import type { BrowserContext, Page } from 'playwright';
 import type { ScraperAdapter, ScraperCriteria, RawScrapedJob } from './scraper.interface';
 import { PlaywrightScraperBase } from './playwright-base.scraper';
 
@@ -39,11 +39,16 @@ interface NaukriApiResponse {
 @Injectable()
 export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapter {
   private static readonly DESC_SELECTORS = [
+    '[class*="dang-inner-html"]',
     '.dang-inner-html',
     '[class*="JDC"] [class*="dang-inner-html"]',
+    '[class*="jobDescription"]',
     '#job_description',
     '[class*="jobDescriptionSection"]',
+    'section[class*="JDC"]',
   ];
+
+  private static readonly MIN_DESC_CHARS = 250;
 
   constructor() {
     super('NaukriScraper');
@@ -95,8 +100,9 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
       try {
         const jobs = await this.apiViaPageEval(page, criteria);
         if (jobs.length > 0) {
-          this.logger.log(`Naukri API (in-page): ${jobs.length} jobs`);
-          return jobs;
+          this.logger.log(`Naukri API (in-page): ${jobs.length} jobs — fetching full descriptions`);
+          const enriched = await this.enrichNaukriDescriptions(ctx, page, jobs);
+          return enriched;
         }
         this.logger.warn('Naukri API returned 0 results — trying DOM scrape');
       } catch (err) {
@@ -148,7 +154,7 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
       this.logger.log(`Naukri DOM: ${cards.length} cards — fetching detail descriptions`);
       const jobs: RawScrapedJob[] = [];
       for (const card of cards) {
-        const desc = await this.fetchPageDescription(ctx, card.url, NaukriScraper.DESC_SELECTORS);
+        const desc = await this.fetchFullNaukriDescription(ctx, page, card.url, card.id, card.snippet);
         await this.randomDelay(700, 1400);
         jobs.push({
           title:           card.title.slice(0, 500),
@@ -284,5 +290,106 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
   private jobAgeParam(dp: string | null): string {
     const map: Record<string, string> = { '24h': '1', '3d': '3', '7d': '7', '30d': '30' };
     return (dp && map[dp]) ? map[dp] : '';
+  }
+
+  private extractNaukriJobId(sourceUrl: string, externalId?: string): string | null {
+    if (externalId && /^\d{8,}$/.test(String(externalId))) {
+      return String(externalId);
+    }
+    const tail = sourceUrl.match(/-(\d{10,})(?:\?|$)/);
+    if (tail?.[1]) return tail[1];
+    const end = sourceUrl.match(/(\d{10,})\/?(?:\?|$)/);
+    return end?.[1] ?? null;
+  }
+
+  private async fetchNaukriDetailFromApi(page: Page, jobId: string): Promise<string> {
+    const apiUrl = `https://www.naukri.com/jobapi/v3/job?jobId=${encodeURIComponent(jobId)}`;
+    const result = await page.evaluate(async (url: string) => {
+      try {
+        const res = await fetch(url, {
+          headers: {
+            accept: 'application/json',
+            appid: '109',
+            systemid: '109',
+          },
+        });
+        return { ok: res.ok, status: res.status, body: await res.text() };
+      } catch (e) {
+        return { ok: false, status: 0, body: String(e) };
+      }
+    }, apiUrl);
+
+    if (!result.ok) {
+      this.logger.debug(`Naukri job API ${jobId}: HTTP ${result.status}`);
+      return '';
+    }
+
+    try {
+      const data = JSON.parse(result.body) as Record<string, unknown>;
+      const nested = data.jobDetail as Record<string, unknown> | undefined;
+      const candidates = [
+        data.jobDescription,
+        data.description,
+        nested?.jobDescription,
+        nested?.description,
+      ];
+      for (const raw of candidates) {
+        if (typeof raw === 'string' && raw.trim().length > 0) {
+          return raw.trim();
+        }
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }
+
+  private async fetchFullNaukriDescription(
+    ctx: BrowserContext,
+    sessionPage: Page,
+    sourceUrl: string,
+    externalId: string,
+    fallback: string,
+  ): Promise<string> {
+    let best = (fallback ?? '').trim();
+    const jobId = this.extractNaukriJobId(sourceUrl, externalId);
+
+    if (jobId) {
+      const fromApi = await this.fetchNaukriDetailFromApi(sessionPage, jobId);
+      if (fromApi.length > best.length) best = fromApi;
+    }
+
+    if (best.length < NaukriScraper.MIN_DESC_CHARS && sourceUrl) {
+      const fromPage = await this.fetchPageDescription(
+        ctx,
+        sourceUrl,
+        NaukriScraper.DESC_SELECTORS,
+        28_000,
+        NaukriScraper.MIN_DESC_CHARS,
+      );
+      if (fromPage.length > best.length) best = fromPage;
+    }
+
+    return best.slice(0, 500_000);
+  }
+
+  private async enrichNaukriDescriptions(
+    ctx: BrowserContext,
+    sessionPage: Page,
+    jobs: RawScrapedJob[],
+  ): Promise<RawScrapedJob[]> {
+    const out: RawScrapedJob[] = [];
+    for (const job of jobs) {
+      const desc = await this.fetchFullNaukriDescription(
+        ctx,
+        sessionPage,
+        job.source_url,
+        job.external_id,
+        job.description,
+      );
+      out.push({ ...job, description: desc });
+      await this.randomDelay(500, 1100);
+    }
+    return out;
   }
 }
