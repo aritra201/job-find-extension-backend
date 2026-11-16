@@ -18,6 +18,9 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
   ];
 
   private static readonly MIN_DESC_CHARS = 200;
+  /** Stop enriching after this wall time so the run does not stay "processing" for hours. */
+  private static readonly SCRAPE_WALL_MS = 12 * 60 * 1000;
+  private static readonly PER_JOB_DESC_MS = 55_000;
 
   private static readonly CARD_WAIT_SELECTORS = [
     'div.job_seen_beacon',
@@ -148,30 +151,49 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
       }
 
       this.logger.log(`Indeed: ${cards.length} cards — fetching descriptions`);
+      const scrapeDeadline = Date.now() + IndeedScraper.SCRAPE_WALL_MS;
+      const detailPage = await this.newPage(ctx);
 
       const jobs: RawScrapedJob[] = [];
-      for (const card of cards) {
-        const viewUrl = this.normalizeIndeedViewUrl(card.url, card.id, base);
-        let desc = await this.fetchPageDescription(
-          ctx,
-          viewUrl,
-          IndeedScraper.DESCRIPTION_SELECTORS,
-          28_000,
-          IndeedScraper.MIN_DESC_CHARS,
-        );
-        if (desc.length < IndeedScraper.MIN_DESC_CHARS && viewUrl !== card.url) {
-          const alt = await this.fetchPageDescription(
-            ctx,
-            card.url,
-            IndeedScraper.DESCRIPTION_SELECTORS,
-            28_000,
-            IndeedScraper.MIN_DESC_CHARS,
-          );
-          if (alt.length > desc.length) desc = alt;
-        }
-        await this.randomDelay(700, 1400);
+      try {
+        for (let i = 0; i < cards.length; i++) {
+          const card = cards[i];
+          if (Date.now() > scrapeDeadline) {
+            this.logger.warn(
+              `Indeed: wall-clock limit (${IndeedScraper.SCRAPE_WALL_MS / 60_000}m) — saving ${jobs.length} enriched + ${cards.length - i} from snippets`,
+            );
+            for (let j = i; j < cards.length; j++) {
+              const c = cards[j];
+              jobs.push(this.indeedJobFromCard(c, base));
+            }
+            break;
+          }
 
-        jobs.push({
+          const viewUrl = this.normalizeIndeedViewUrl(card.url, card.id, base);
+          let desc = await this.withTimeout(
+            this.fetchIndeedDescriptionOnPage(
+              detailPage,
+              viewUrl,
+              IndeedScraper.DESCRIPTION_SELECTORS,
+            ),
+            IndeedScraper.PER_JOB_DESC_MS,
+            '',
+          );
+          if (desc.length < IndeedScraper.MIN_DESC_CHARS && viewUrl !== card.url) {
+            const alt = await this.withTimeout(
+              this.fetchIndeedDescriptionOnPage(
+                detailPage,
+                card.url,
+                IndeedScraper.DESCRIPTION_SELECTORS,
+              ),
+              25_000,
+              '',
+            );
+            if (alt.length > desc.length) desc = alt;
+          }
+          await this.randomDelay(400, 900);
+
+          jobs.push({
           title: card.title.slice(0, 500),
           company_name: card.company.slice(0, 500),
           location: card.location || null,
@@ -181,6 +203,9 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
           employment_type: null,
           external_id: card.id,
         });
+        }
+      } finally {
+        await detailPage.close().catch(() => undefined);
       }
 
       this.logger.log(`Indeed: done. ${jobs.length} jobs with descriptions.`);
@@ -188,6 +213,70 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
     } finally {
       await browser.close();
     }
+  }
+
+  private indeedJobFromCard(
+    card: { title: string; company: string; location: string; snippet: string; url: string; id: string },
+    base: string,
+  ): RawScrapedJob {
+    const viewUrl = this.normalizeIndeedViewUrl(card.url, card.id, base);
+    return {
+      title: card.title.slice(0, 500),
+      company_name: card.company.slice(0, 500),
+      location: card.location || null,
+      description:
+        card.snippet ||
+        `${card.title} at ${card.company}. Visit: ${viewUrl}`,
+      source_url: viewUrl,
+      employment_type: null,
+      external_id: card.id,
+    };
+  }
+
+  /** Reuse one tab instead of opening a new page per job (faster, fewer hangs). */
+  private async fetchIndeedDescriptionOnPage(
+    page: import('playwright').Page,
+    url: string,
+    selectors: string[],
+  ): Promise<string> {
+    const minChars = IndeedScraper.MIN_DESC_CHARS;
+    try {
+      await this.gotoJobDetailPage(page, url, { timeoutMs: 24_000, label: 'Indeed detail' });
+      await this.dismissCookieBanner(page);
+      try {
+        await page.evaluate(() => window.scrollTo(0, 400));
+      } catch (err) {
+        if (!this.isDestroyedContextError(err)) throw err;
+      }
+
+      const extractFn = ({ sels, min }: { sels: string[]; min: number }) => {
+        for (const sel of sels) {
+          for (const el of Array.from(document.querySelectorAll(sel))) {
+            const text = (el as HTMLElement).innerText?.replace(/\s+/g, ' ').trim() ?? '';
+            if (text.length >= min) return text;
+          }
+        }
+        return '';
+      };
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const text = await page.evaluate(extractFn, { sels: selectors, min: minChars });
+          if (text.length >= minChars) return text.slice(0, 500_000);
+          break;
+        } catch (err) {
+          if (attempt < 1 && this.isDestroyedContextError(err)) {
+            await this.delay(300);
+            continue;
+          }
+        }
+      }
+    } catch (err) {
+      this.logger.debug(
+        `Indeed detail failed for ${url}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return '';
   }
 
   private async waitForAnySelector(page: import('playwright').Page, selectors: string[], timeoutMs: number): Promise<string | null> {
