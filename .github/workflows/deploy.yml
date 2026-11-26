@@ -80,5 +80,19 @@ jobs:
 
       - name: Verify backend API
         run: |
-          ssh aritra@100.112.8.36 \
-            "curl -fsS http://127.0.0.1:3000/api/v1/countries >/dev/null"
+          ssh aritra@100.112.8.36 '
+            for i in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:3000/api/v1/countries >/dev/null; then
+                echo "Backend API is healthy!"
+                exit 0
+              fi
+
+              echo "Waiting for backend startup... ($i/30)"
+              sleep 2
+            done
+
+            echo "Backend API failed to become healthy."
+            sudo journalctl -u job-find-backend.service -n 50 --no-pager
+            exit 1
+          '
+
