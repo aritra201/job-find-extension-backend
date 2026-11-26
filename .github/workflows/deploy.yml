@@ -1,0 +1,85 @@
+
+name: Deploy HireReach Backend
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hirereach-backend-production
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Build and Deploy Backend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npx eslint "{src,apps,libs,test}/**/*.ts"
+
+      - name: Build NestJS
+        run: npm run build
+
+      - name: Install Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Configure SSH
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H 100.112.8.36 >> ~/.ssh/known_hosts
+
+      - name: Deploy backend build
+        run: |
+          ssh aritra@100.112.8.36 \
+            "mkdir -p /var/www/job-find-extension-backend/dist"
+
+          rsync -az --delete \
+            dist/ \
+            aritra@100.112.8.36:/var/www/job-find-extension-backend/dist/
+
+          rsync -az \
+            package.json package-lock.json \
+            aritra@100.112.8.36:/var/www/job-find-extension-backend/
+
+      - name: Install production dependencies
+        run: |
+          ssh aritra@100.112.8.36 \
+            "cd /var/www/job-find-extension-backend && npm ci --omit=dev"
+
+      - name: Restart backend
+        run: |
+          ssh aritra@100.112.8.36 \
+            "sudo -n /usr/bin/systemctl restart job-find-backend.service && \
+             sudo -n /usr/bin/systemctl is-active job-find-backend.service"
+
+      - name: Verify backend API
+        run: |
+          ssh aritra@100.112.8.36 \
+            "curl -fsS http://127.0.0.1:3000/api/v1/countries >/dev/null"
