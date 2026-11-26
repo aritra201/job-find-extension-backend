@@ -68,8 +68,9 @@ jobs:
       - name: Install production dependencies
         run: |
           ssh aritra@100.112.8.36 \
-            "cd /var/www/job-find-extension-backend && \
-             /home/aritra/.nvm/versions/node/v24.19.0/bin/npm ci --omit=dev"
+            "export PATH=/home/aritra/.nvm/versions/node/v24.19.0/bin:\$PATH && \
+             cd /var/www/job-find-extension-backend && \
+             npm ci --omit=dev"
 
       - name: Restart backend
         run: |
