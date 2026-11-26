@@ -65,7 +65,7 @@ jobs:
             package.json package-lock.json \
             aritra@100.112.8.36:/var/www/job-find-extension-backend/
 
-            - name: Install production dependencies
+      - name: Install production dependencies
         run: |
           ssh aritra@100.112.8.36 \
             "cd /var/www/job-find-extension-backend && \
