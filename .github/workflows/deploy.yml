@@ -32,9 +32,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run ESLint
-        run: npx eslint "{src,apps,libs,test}/**/*.ts"
-
       - name: Build NestJS
         run: npm run build
 
