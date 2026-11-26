@@ -85,7 +85,7 @@ export class ResumesController {
       const data = await this.resumesService.findAll(authorization);
       new ResponseBuilder<typeof data>()
         .setStatus(HttpStatus.OK)
-        .setMessage('Resumes retrieved successfully')
+        .setMessage('Resumes retrieved successfully+')
         .setData(data)
         .build(res);
     } catch (error) {
