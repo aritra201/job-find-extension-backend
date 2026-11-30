@@ -33,3 +33,20 @@ export const JOB_SCRAPING_SOURCE_NAME = [
 ] as const;
 
 export type JobScrapingSourceName = (typeof JOB_SCRAPING_SOURCE_NAME)[number];
+
+/** UI scrape filter → lookback window (matches board filters). */
+export const JOB_SCRAPE_DATE_POSTED_LOOKBACK_MS: Record<string, number> = {
+  '24h': 24 * 60 * 60 * 1000,
+  '3d': 3 * 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000,
+};
+
+export type JobScrapeDatePosted = keyof typeof JOB_SCRAPE_DATE_POSTED_LOOKBACK_MS;
+
+export function scrapeDatePostedLookbackMs(
+  datePosted: string | null | undefined,
+): number | null {
+  if (!datePosted) return null;
+  return JOB_SCRAPE_DATE_POSTED_LOOKBACK_MS[datePosted] ?? null;
+}

@@ -92,21 +92,28 @@ export class JobScrapingSourceProcessor extends WorkerHost {
 
       for (const raw of rawJobs) {
         try {
-          const result = await this.jobsService.intakeForUser(run.user_id, {
-            title: raw.title,
-            company_name: raw.company_name,
-            location: raw.location ?? undefined,
-            source_platform: sourceName as JobSourcePlatform,   // linkedin / naukri / indeed / greenhouse
-            source_url: raw.source_url,
-            description: raw.description,
-            employment_type: raw.employment_type ?? undefined,
-            raw_payload: {
-              external_id: raw.external_id,
-              scrape_run_id: runId,
-              source: sourceName,
-              scraper_version: '1',
+          const result = await this.jobsService.intakeForUser(
+            run.user_id,
+            {
+              title: raw.title,
+              company_name: raw.company_name,
+              location: raw.location ?? undefined,
+              source_platform: sourceName as JobSourcePlatform,
+              source_url: raw.source_url,
+              description: raw.description,
+              employment_type: raw.employment_type ?? undefined,
+              raw_payload: {
+                external_id: raw.external_id,
+                scrape_run_id: runId,
+                source: sourceName,
+                scraper_version: '1',
+              },
             },
-          });
+            {
+              datePosted: criteria.date_posted,
+              scrapedAt: new Date(),
+            },
+          );
 
           if (result.already_existed) {
             duplicates += 1;

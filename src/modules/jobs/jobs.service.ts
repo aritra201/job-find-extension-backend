@@ -21,6 +21,13 @@ import type { CreateJobDto } from './dto/create-job.dto';
 import type { ListJobsQueryDto } from './dto/list-jobs.query.dto';
 import type { UpdateJobApplicationDto } from './dto/update-job-application.dto';
 import type { UpdateJobStatusDto } from './dto/update-job-status.dto';
+import { scrapeDatePostedLookbackMs } from 'src/common/constant/job-scraping.constant';
+
+/** Passed from job-scraping worker — scopes duplicate vs re-capture. */
+export type ScrapeIntakeContext = {
+  datePosted: string | null;
+  scrapedAt?: Date;
+};
 
 export type JobPublicDto = {
   id: number;
@@ -541,26 +548,90 @@ export class JobsService {
    * Does NOT auto-enqueue AI structuring; caller triggers on demand via
    * POST /jobs/:id/retry-structure to control token cost.
    */
+  private jobCreatedAtMs(job: Job): number {
+    const raw = job.createdAt as Date | string | undefined;
+    if (!raw) return 0;
+    return new Date(raw).getTime();
+  }
+
+  /** Existing row is inside the current scrape’s posted-age window → count as duplicate. */
+  private scrapeDuplicateWithinLookback(
+    existing: Job,
+    scrapeCtx: ScrapeIntakeContext,
+  ): boolean {
+    const lookbackMs = scrapeDatePostedLookbackMs(scrapeCtx.datePosted);
+    if (!lookbackMs) {
+      return true;
+    }
+    const anchor = (scrapeCtx.scrapedAt ?? new Date()).getTime();
+    const windowStart = anchor - lookbackMs;
+    return this.jobCreatedAtMs(existing) >= windowStart;
+  }
+
+  private async refreshJobFromScrapeIntake(
+    existing: Job,
+    dto: CreateJobDto,
+  ): Promise<void> {
+    const title = this.normalizeRequiredString(dto.title).slice(0, 500);
+    const company = this.normalizeRequiredString(dto.company_name).slice(0, 500);
+    const sourceUrl = this.normalizeOptionalString(dto.source_url);
+    const nextDesc = this.normalizeRequiredString(dto.description);
+
+    existing.title = title;
+    existing.company_name = company;
+    existing.location = this.normalizeOptionalString(dto.location);
+    existing.employment_type = this.normalizeOptionalString(dto.employment_type);
+    if (sourceUrl) {
+      existing.source_url = sourceUrl;
+    }
+    if (dto.source_platform) {
+      existing.source_platform = dto.source_platform as never;
+    }
+    if (nextDesc.length >= (existing.description?.length ?? 0)) {
+      existing.description = nextDesc.slice(0, 500000);
+    }
+    const incomingRaw = dto.raw_payload;
+    if (incomingRaw && typeof incomingRaw === 'object') {
+      const prev =
+        existing.raw_payload && typeof existing.raw_payload === 'object'
+          ? (existing.raw_payload as Record<string, unknown>)
+          : {};
+      existing.raw_payload = { ...prev, ...incomingRaw } as never;
+    }
+    await existing.save();
+  }
+
   async intakeForUser(
     userId: number,
     dto: CreateJobDto,
+    scrapeCtx?: ScrapeIntakeContext,
   ): Promise<Pick<JobPublicDto, 'id' | 'status'> & { already_existed: boolean }> {
     const title = this.normalizeRequiredString(dto.title).slice(0, 500);
     const company = this.normalizeRequiredString(dto.company_name).slice(0, 500);
     const sourceUrl = this.normalizeOptionalString(dto.source_url);
 
-    // De-dupe: same user + source_url OR case-insensitive title+company.
     const dedupeOr: unknown[] = [];
     if (sourceUrl) {
       dedupeOr.push({ user_id: userId, source_url: sourceUrl });
     }
-    dedupeOr.push({
-      user_id: userId,
-      [Op.and]: [
-        where(fn('lower', col('title')), title.toLowerCase()),
-        where(fn('lower', col('company_name')), company.toLowerCase()),
-      ],
-    });
+    // Scraped jobs: dedupe on URL only (title+company caused false dupes across daily runs).
+    if (!scrapeCtx) {
+      dedupeOr.push({
+        user_id: userId,
+        [Op.and]: [
+          where(fn('lower', col('title')), title.toLowerCase()),
+          where(fn('lower', col('company_name')), company.toLowerCase()),
+        ],
+      });
+    } else if (!sourceUrl) {
+      dedupeOr.push({
+        user_id: userId,
+        [Op.and]: [
+          where(fn('lower', col('title')), title.toLowerCase()),
+          where(fn('lower', col('company_name')), company.toLowerCase()),
+        ],
+      });
+    }
 
     const existing = await this.jobModel.findOne({
       where: { [Op.or]: dedupeOr } as never,
@@ -568,6 +639,15 @@ export class JobsService {
     });
 
     if (existing) {
+      if (
+        scrapeCtx &&
+        sourceUrl &&
+        existing.source_url === sourceUrl &&
+        !this.scrapeDuplicateWithinLookback(existing, scrapeCtx)
+      ) {
+        await this.refreshJobFromScrapeIntake(existing, dto);
+        return { id: existing.id, status: existing.status, already_existed: false };
+      }
       return { id: existing.id, status: existing.status, already_existed: true };
     }
 
