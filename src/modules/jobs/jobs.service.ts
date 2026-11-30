@@ -22,6 +22,11 @@ import type { ListJobsQueryDto } from './dto/list-jobs.query.dto';
 import type { UpdateJobApplicationDto } from './dto/update-job-application.dto';
 import type { UpdateJobStatusDto } from './dto/update-job-status.dto';
 import { scrapeDatePostedLookbackMs } from 'src/common/constant/job-scraping.constant';
+import {
+  extractLinkedInJobId,
+  jobSourceUrlsEquivalent,
+  normalizeJobSourceUrl,
+} from 'src/common/helpers/normalize-job-source-url.helper';
 
 /** Passed from job-scraping worker — scopes duplicate vs re-capture. */
 export type ScrapeIntakeContext = {
@@ -154,6 +159,34 @@ export class JobsService {
     return (value ?? '').trim();
   }
 
+  private resolveSourceUrl(
+    url: string | null,
+    platform?: string,
+  ): string | null {
+    const raw = this.normalizeOptionalString(url ?? undefined);
+    if (!raw) return null;
+    return normalizeJobSourceUrl(raw, platform) ?? raw;
+  }
+
+  private buildSourceUrlDedupeClause(
+    userId: number,
+    sourceUrl: string,
+    platform?: string,
+  ): Record<string, unknown> {
+    const urlClauses: unknown[] = [{ source_url: sourceUrl }];
+    const linkedInId = extractLinkedInJobId(sourceUrl);
+    if (linkedInId && platform === 'linkedin') {
+      urlClauses.push(
+        { source_url: { [Op.iLike]: `%/jobs/view/${linkedInId}%` } },
+        { source_url: { [Op.iLike]: `%-${linkedInId}%` } },
+      );
+    }
+    return {
+      user_id: userId,
+      [Op.or]: urlClauses,
+    };
+  }
+
   private async enqueueStructureJob(jobId: number): Promise<void> {
     const structureJob = await this.jobIntakeQueue.add(
       JOB_INTAKE_PROCESSING_JOBS.STRUCTURE,
@@ -245,7 +278,10 @@ export class JobsService {
 
     const title = this.normalizeRequiredString(dto.title).slice(0, 500);
     const company = this.normalizeRequiredString(dto.company_name).slice(0, 500);
-    const sourceUrl = this.normalizeOptionalString(dto.source_url);
+    const sourceUrl = this.resolveSourceUrl(
+      this.normalizeOptionalString(dto.source_url),
+      dto.source_platform,
+    );
 
     // Best path: if caller provides a job id, update that specific record.
     if (dto.id) {
@@ -284,10 +320,9 @@ export class JobsService {
     // De-dupe: same user + (source_url OR case-insensitive title+company).
     const dedupeOr: unknown[] = [];
     if (sourceUrl) {
-      dedupeOr.push({
-        user_id: userId,
-        source_url: sourceUrl,
-      });
+      dedupeOr.push(
+        this.buildSourceUrlDedupeClause(userId, sourceUrl, dto.source_platform),
+      );
     }
     dedupeOr.push({
       user_id: userId,
@@ -574,7 +609,10 @@ export class JobsService {
   ): Promise<void> {
     const title = this.normalizeRequiredString(dto.title).slice(0, 500);
     const company = this.normalizeRequiredString(dto.company_name).slice(0, 500);
-    const sourceUrl = this.normalizeOptionalString(dto.source_url);
+    const sourceUrl = this.resolveSourceUrl(
+      this.normalizeOptionalString(dto.source_url),
+      dto.source_platform,
+    );
     const nextDesc = this.normalizeRequiredString(dto.description);
 
     existing.title = title;
@@ -608,11 +646,16 @@ export class JobsService {
   ): Promise<Pick<JobPublicDto, 'id' | 'status'> & { already_existed: boolean }> {
     const title = this.normalizeRequiredString(dto.title).slice(0, 500);
     const company = this.normalizeRequiredString(dto.company_name).slice(0, 500);
-    const sourceUrl = this.normalizeOptionalString(dto.source_url);
+    const sourceUrl = this.resolveSourceUrl(
+      this.normalizeOptionalString(dto.source_url),
+      dto.source_platform,
+    );
 
     const dedupeOr: unknown[] = [];
     if (sourceUrl) {
-      dedupeOr.push({ user_id: userId, source_url: sourceUrl });
+      dedupeOr.push(
+        this.buildSourceUrlDedupeClause(userId, sourceUrl, dto.source_platform),
+      );
     }
     // Scraped jobs: dedupe on URL only (title+company caused false dupes across daily runs).
     if (!scrapeCtx) {
@@ -640,9 +683,25 @@ export class JobsService {
 
     if (existing) {
       if (
+        sourceUrl &&
+        jobSourceUrlsEquivalent(
+          existing.source_url,
+          sourceUrl,
+          dto.source_platform,
+        ) &&
+        existing.source_url !== sourceUrl
+      ) {
+        existing.source_url = sourceUrl;
+        await existing.save();
+      }
+      if (
         scrapeCtx &&
         sourceUrl &&
-        existing.source_url === sourceUrl &&
+        jobSourceUrlsEquivalent(
+          existing.source_url,
+          sourceUrl,
+          dto.source_platform,
+        ) &&
         !this.scrapeDuplicateWithinLookback(existing, scrapeCtx)
       ) {
         await this.refreshJobFromScrapeIntake(existing, dto);

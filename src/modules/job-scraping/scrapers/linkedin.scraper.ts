@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { ScraperAdapter, ScraperCriteria, RawScrapedJob } from './scraper.interface';
+import { normalizeJobSourceUrl } from 'src/common/helpers/normalize-job-source-url.helper';
 import { PlaywrightScraperBase } from './playwright-base.scraper';
 
 /**
@@ -66,6 +67,13 @@ export class LinkedInScraper extends PlaywrightScraperBase implements ScraperAda
 
       const jobs: RawScrapedJob[] = [];
       for (const card of cards) {
+        const canonicalUrl =
+          normalizeJobSourceUrl(card.url, 'linkedin') ??
+          card.url.split('?')[0]?.split('#')[0] ??
+          card.url;
+        const jobIdMatch = canonicalUrl.match(/\/jobs\/view\/(\d{5,})$/);
+        const externalId = jobIdMatch?.[1] ?? card.id;
+
         const desc = await this.fetchPageDescription(
           ctx,
           card.url,
@@ -77,10 +85,10 @@ export class LinkedInScraper extends PlaywrightScraperBase implements ScraperAda
           title: card.title.slice(0, 500),
           company_name: card.company.slice(0, 500),
           location: card.location || null,
-          description: desc || `${card.title} at ${card.company}. Visit: ${card.url}`,
-          source_url: card.url,
+          description: desc || `${card.title} at ${card.company}. Visit: ${canonicalUrl}`,
+          source_url: canonicalUrl,
           employment_type: null,
-          external_id: card.id,
+          external_id: externalId,
         });
       }
 
