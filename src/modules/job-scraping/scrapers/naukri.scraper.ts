@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { BrowserContext, Page } from 'playwright';
 import type { ScraperAdapter, ScraperCriteria, RawScrapedJob } from './scraper.interface';
+import { resolveNaukriCityTypeGid } from 'src/common/helpers/naukri-city-type-gid.helper';
 import { PlaywrightScraperBase } from './playwright-base.scraper';
 
 /* ──────────────────────────────────────────────────────────────────────────
@@ -72,6 +73,12 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
       });
       const page = await this.newPage(ctx);
       const searchUrl = this.buildSearchUrl(criteria);
+      const jobAge = this.jobAgeParam(criteria.date_posted);
+      if (jobAge) {
+        this.logger.log(
+          `Naukri: date_posted=${criteria.date_posted} → jobAge=${jobAge} (omit date for all-time, like basic search)`,
+        );
+      }
 
       // ── Step 1: Session cookies (never use networkidle — analytics never idle) ─
       this.logger.log('Naukri: loading homepage for Cloudflare session…');
@@ -96,7 +103,26 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
         return [];
       }
 
-      // ── Step 2: Call internal API from inside the browser context ──────────
+      // ── Step 2: Open SRP — browser’s own jobapi call (avoids recaptcha on cold fetch) ─
+      try {
+        let jobs = await this.apiViaSearchPageNavigation(page, searchUrl, criteria);
+        if (jobs.length > 0 && jobs.length < criteria.result_limit) {
+          const more = await this.apiViaPageEvalPaged(page, criteria, jobs.length);
+          jobs = this.mergeNaukriJobs(jobs, more, criteria.result_limit);
+        }
+        if (jobs.length > 0) {
+          this.logger.log(`Naukri API (search page): ${jobs.length} jobs — fetching full descriptions`);
+          const enriched = await this.enrichNaukriDescriptions(ctx, page, jobs);
+          return enriched;
+        }
+        this.logger.warn('Naukri search-page API returned 0 results — trying in-page fetch');
+      } catch (err) {
+        this.logger.warn(
+          `Naukri search-page API failed (${err instanceof Error ? err.message : String(err)}) — trying in-page fetch`,
+        );
+      }
+
+      // ── Step 2b: Direct fetch (may hit recaptcha) ───────────────────────────
       try {
         const jobs = await this.apiViaPageEval(page, criteria);
         if (jobs.length > 0) {
@@ -114,6 +140,7 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
       // ── Step 3: Navigate to search page and scrape DOM ─────────────────────
       this.logger.log(`Naukri DOM → ${searchUrl}`);
       await this.gotoPage(page, searchUrl, { timeoutMs: 40_000, label: 'Naukri search' });
+      await this.waitForNaukriSrList(page, this.searchKeyword(criteria), 22_000);
       await page.evaluate(() => window.scrollTo(0, 500));
       await this.delay(1500);
       await page.evaluate(() => window.scrollTo(0, 1000));
@@ -126,29 +153,64 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
         return [];
       }
 
+      const keywordTokens = this.distinctiveKeywordTokens(criteria);
       const cards = await page.evaluate(
-        ({ sel, limit }: { sel: string; limit: number }) => {
+        ({
+          sel,
+          limit,
+          tokens,
+        }: {
+          sel: string;
+          limit: number;
+          tokens: string[];
+        }) => {
+          const generic = new Set(['developer', 'engineer', 'software', 'senior', 'junior', 'lead']);
+          const required = tokens.length
+            ? tokens.filter((t) => !generic.has(t))
+            : [];
+          const checkTokens = required.length ? required : tokens;
+
+          const matches = (title: string, snippet: string, href: string) => {
+            if (!checkTokens.length) return true;
+            const hay = `${title} ${snippet} ${href}`.toLowerCase();
+            return checkTokens.some((t) => hay.includes(t));
+          };
+
+          const root =
+            document.querySelector('#listContainer') ??
+            document.querySelector('[class*="job-listing"]') ??
+            document.body;
+          const nodes = Array.from(root.querySelectorAll(sel));
+
           const out: Array<{
-            title: string; company: string; location: string;
-            snippet: string; url: string; id: string;
+            title: string;
+            company: string;
+            location: string;
+            snippet: string;
+            url: string;
+            id: string;
           }> = [];
-          for (const card of Array.from(document.querySelectorAll(sel)).slice(0, limit)) {
-            const a = card.querySelector('a.title, a[class*="title"], .jobTupleHeader a') as HTMLAnchorElement | null;
-            const title   = a?.textContent?.trim() ?? '';
-            const href    = a?.href ?? '';
+          for (const card of nodes) {
+            if (out.length >= limit) break;
+            const a = card.querySelector(
+              'a.title, a[class*="title"], .jobTupleHeader a',
+            ) as HTMLAnchorElement | null;
+            const title = a?.textContent?.trim() ?? '';
+            const href = a?.href ?? '';
             const company =
               card.querySelector('a[class*="comp-name"], a.subTitle, a[class*="company"]')?.textContent?.trim() ??
-              card.querySelector('[class*="comp-name"]')?.textContent?.trim() ?? '';
+              card.querySelector('[class*="comp-name"]')?.textContent?.trim() ??
+              '';
             const location = card.querySelector('[class*="loc"], .locWdth')?.textContent?.trim() ?? '';
-            const snippet  = card.querySelector('[class*="job-desc"], [class*="jdText"]')?.textContent?.trim() ?? '';
+            const snippet = card.querySelector('[class*="job-desc"], [class*="jdText"]')?.textContent?.trim() ?? '';
             const idM = href.match(/-(\d{7,})/);
-            if (title && company && href) {
+            if (title && company && href && matches(title, snippet, href)) {
               out.push({ title, company, location, snippet, url: href, id: idM?.[1] ?? href });
             }
           }
           return out;
         },
-        { sel: cardSel, limit: criteria.result_limit },
+        { sel: cardSel, limit: criteria.result_limit, tokens: keywordTokens },
       );
 
       this.logger.log(`Naukri DOM: ${cards.length} cards — fetching detail descriptions`);
@@ -179,27 +241,30 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
    * Because the call originates from the Naukri origin (after homepage load),
    * Cloudflare cookies + CORS are satisfied automatically.
    */
-  private async apiViaPageEval(page: Page, criteria: ScraperCriteria): Promise<RawScrapedJob[]> {
-    const params = new URLSearchParams({
-      noOfResults: String(Math.min(criteria.result_limit, 20)),
-      urlType: 'search_by_keyword',
-      shouldLoadAllFilteredJobs: 'false',
-      keyword: criteria.role,
-      pageNo: '1',
-    });
-    // Use city if provided, Naukri uses city-level location
-    const loc = criteria.location || null;
-    if (loc) params.set('location', loc);
-    if (criteria.experience_min_years != null || criteria.experience_max_years != null) {
-      params.set('experienceMin', String(criteria.experience_min_years ?? 0));
-      params.set('experienceMax', String(criteria.experience_max_years ?? Math.max((criteria.experience_min_years ?? 0) + 3, 1)));
-    }
-    const jobAge = this.jobAgeParam(criteria.date_posted);
-    if (jobAge) params.set('jobAge', jobAge);
-    if (criteria.work_mode === 'remote')  params.set('wfhType', '3');
-    else if (criteria.work_mode === 'hybrid')  params.set('wfhType', '2');
-    else if (criteria.work_mode === 'onsite')  params.set('wfhType', '1');
+  private async apiViaSearchPageNavigation(
+    page: Page,
+    searchUrl: string,
+    criteria: ScraperCriteria,
+  ): Promise<RawScrapedJob[]> {
+    const responsePromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('jobapi/v3/search') &&
+        res.request().method() === 'GET' &&
+        res.status() === 200,
+      { timeout: 50_000 },
+    );
 
+    this.logger.log(`Naukri search page → ${searchUrl}`);
+    await this.gotoPage(page, searchUrl, { timeoutMs: 50_000, label: 'Naukri search (API)' });
+    await this.dismissCookieBanner(page);
+
+    const response = await responsePromise;
+    const body = await response.text();
+    return this.parseNaukriSearchJson(body, criteria);
+  }
+
+  private async apiViaPageEval(page: Page, criteria: ScraperCriteria): Promise<RawScrapedJob[]> {
+    const params = this.buildApiSearchParams(criteria);
     const apiUrl = `https://www.naukri.com/jobapi/v3/search?${params}`;
     this.logger.log(`Naukri in-page API → ${apiUrl}`);
 
@@ -220,29 +285,115 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
 
     if (!result.ok) throw new Error(`HTTP ${result.status}: ${result.body.slice(0, 120)}`);
 
-    const data = JSON.parse(result.body) as NaukriApiResponse;
+    return this.parseNaukriSearchJson(result.body, criteria);
+  }
+
+  private async apiViaPageEvalPaged(
+    page: Page,
+    criteria: ScraperCriteria,
+    alreadyHave: number,
+  ): Promise<RawScrapedJob[]> {
+    const need = criteria.result_limit - alreadyHave;
+    if (need <= 0) return [];
+
+    const perPage = 20;
+    const startPage = Math.floor(alreadyHave / perPage) + 2;
+    const maxPage = startPage + Math.ceil(need / perPage) + 1;
+    const out: RawScrapedJob[] = [];
+
+    for (let pageNo = startPage; pageNo < maxPage && out.length < need; pageNo++) {
+      const params = this.buildApiSearchParams(criteria, pageNo);
+      const apiUrl = `https://www.naukri.com/jobapi/v3/search?${params}`;
+      this.logger.log(`Naukri in-page API (page ${pageNo}) → ${apiUrl}`);
+
+      const result = await page.evaluate(async (url: string) => {
+        try {
+          const res = await fetch(url, {
+            headers: {
+              accept: 'application/json',
+              appid: '109',
+              systemid: '109',
+            },
+          });
+          return { ok: res.ok, status: res.status, body: await res.text() };
+        } catch (e) {
+          return { ok: false, status: 0, body: String(e) };
+        }
+      }, apiUrl);
+
+      if (!result.ok) break;
+      const batch = this.parseNaukriSearchJson(result.body, criteria);
+      if (!batch.length) break;
+      out.push(...batch);
+      await this.randomDelay(400, 800);
+    }
+
+    return out.slice(0, need);
+  }
+
+  private mergeNaukriJobs(
+    primary: RawScrapedJob[],
+    extra: RawScrapedJob[],
+    limit: number,
+  ): RawScrapedJob[] {
+    const seen = new Set(primary.map((j) => j.external_id));
+    const merged = [...primary];
+    for (const job of extra) {
+      if (merged.length >= limit) break;
+      if (seen.has(job.external_id)) continue;
+      seen.add(job.external_id);
+      merged.push(job);
+    }
+    return merged;
+  }
+
+  private buildApiSearchParams(criteria: ScraperCriteria, pageNo = 1): URLSearchParams {
+    const params = new URLSearchParams({
+      noOfResults: String(Math.min(criteria.result_limit, 20)),
+      urlType: 'search_by_keyword',
+      shouldLoadAllFilteredJobs: 'false',
+      keyword: this.searchKeyword(criteria),
+      pageNo: String(Math.max(1, pageNo)),
+    });
+    const loc = criteria.location?.trim();
+    if (loc) params.set('location', loc);
+    this.applyExperienceToApiParams(params, criteria);
+    const jobAge = this.jobAgeParam(criteria.date_posted);
+    if (jobAge) params.set('jobAge', jobAge);
+    if (criteria.work_mode === 'remote') params.set('wfhType', '3');
+    else if (criteria.work_mode === 'hybrid') params.set('wfhType', '2');
+    else if (criteria.work_mode === 'onsite') params.set('wfhType', '1');
+    return params;
+  }
+
+  private parseNaukriSearchJson(body: string, criteria: ScraperCriteria): RawScrapedJob[] {
+    const data = JSON.parse(body) as NaukriApiResponse;
     const list = data.jobDetails ?? [];
 
-    return list.slice(0, criteria.result_limit).map((j) => {
-      const location     = j.placeholders?.find((p) => p.type === 'location')?.label ?? null;
-      const empType      = j.placeholders?.find((p) => p.type === 'employment')?.label ?? null;
-      const jobUrl       = j.jdURL
-        ? (j.jdURL.startsWith('http') ? j.jdURL : `https://www.naukri.com${j.jdURL}`)
-        : '';
-      const description  =
-        j.jobDescription?.trim() ||
-        j.shortDescription?.trim() ||
-        [j.title, j.companyName, j.tagsAndSkills].filter(Boolean).join(' | ');
-      return {
-        title:           (j.title ?? '').slice(0, 500),
-        company_name:    (j.companyName ?? '').slice(0, 500),
-        location:        location || criteria.location || null,
-        description:     (description ?? '').slice(0, 500_000),
-        source_url:      jobUrl,
-        employment_type: empType,
-        external_id:     j.jobId ?? jobUrl,
-      };
-    });
+    return list
+      .slice(0, criteria.result_limit)
+      .map((j) => {
+        const location = j.placeholders?.find((p) => p.type === 'location')?.label ?? null;
+        const empType = j.placeholders?.find((p) => p.type === 'employment')?.label ?? null;
+        const jobUrl = j.jdURL
+          ? j.jdURL.startsWith('http')
+            ? j.jdURL
+            : `https://www.naukri.com${j.jdURL}`
+          : '';
+        const description =
+          j.jobDescription?.trim() ||
+          j.shortDescription?.trim() ||
+          [j.title, j.companyName, j.tagsAndSkills].filter(Boolean).join(' | ');
+        return {
+          title: (j.title ?? '').slice(0, 500),
+          company_name: (j.companyName ?? '').slice(0, 500),
+          location: location || criteria.location || null,
+          description: (description ?? '').slice(0, 500_000),
+          source_url: jobUrl,
+          employment_type: empType,
+          external_id: j.jobId ?? jobUrl,
+        };
+      });
   }
 
   private async findCardSelector(page: Page): Promise<string | null> {
@@ -266,25 +417,101 @@ export class NaukriScraper extends PlaywrightScraperBase implements ScraperAdapt
 
   private buildSearchUrl(c: ScraperCriteria): string {
     const slug = c.role
-      .trim().toLowerCase()
+      .trim()
+      .toLowerCase()
       .replace(/[^a-z0-9\s-]/g, '')
       .replace(/\s+/g, '-');
     const p = new URLSearchParams();
-    if (c.experience_min_years != null || c.experience_max_years != null) {
-      const lo = c.experience_min_years ?? 0;
-      const hi = c.experience_max_years ?? Math.max(lo + 3, 1);
-      p.set('experience', `${lo}-${hi}`);
-    }
-    if (c.work_mode === 'remote')  p.set('wfhType', '3');
-    else if (c.work_mode === 'hybrid')  p.set('wfhType', '2');
-    else if (c.work_mode === 'onsite')  p.set('wfhType', '1');
+    p.set('k', this.searchKeyword(c).toLowerCase());
+    const exp = this.formatExperienceQuery(c);
+    if (exp) p.set('experience', exp);
+    if (c.work_mode === 'remote') p.set('wfhType', '3');
+    else if (c.work_mode === 'hybrid') p.set('wfhType', '2');
+    else if (c.work_mode === 'onsite') p.set('wfhType', '1');
     const age = this.jobAgeParam(c.date_posted);
     if (age) p.set('jobAge', age);
-    const base = c.location
-      ? `https://www.naukri.com/${slug}-jobs-in-${c.location.trim().toLowerCase().replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-')}`
-      : `https://www.naukri.com/${slug}-jobs`;
-    const qs = p.toString();
-    return qs ? `${base}?${qs}` : base;
+    const cityGid = resolveNaukriCityTypeGid(c.location);
+    if (cityGid != null) p.set('cityTypeGid', String(cityGid));
+    return `https://www.naukri.com/${slug}-jobs?${p.toString()}`;
+  }
+
+  /** Same keyword Naukri uses in the `k=` box (role + skills). */
+  private searchKeyword(c: ScraperCriteria): string {
+    const role = c.role.trim();
+    const skills = (c.skills ?? [])
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    if (!skills.length) return role;
+    return [role, ...skills].join(' ');
+  }
+
+  private formatExperienceQuery(c: ScraperCriteria): string | null {
+    const min = c.experience_min_years;
+    const max = c.experience_max_years;
+    if (min == null && max == null) return null;
+    if (min != null && max != null && min === max) return String(min);
+    if (min != null && max == null) return String(min);
+    if (min == null && max != null) return `0-${max}`;
+    return `${min}-${max}`;
+  }
+
+  private applyExperienceToApiParams(params: URLSearchParams, c: ScraperCriteria): void {
+    const min = c.experience_min_years;
+    const max = c.experience_max_years;
+    if (min == null && max == null) return;
+    if (min != null && max != null && min === max) {
+      params.set('experienceMin', String(min));
+      params.set('experienceMax', String(min));
+      return;
+    }
+    params.set('experienceMin', String(min ?? 0));
+    params.set(
+      'experienceMax',
+      String(max ?? Math.max((min ?? 0) + 3, 1)),
+    );
+  }
+
+  private distinctiveKeywordTokens(c: ScraperCriteria): string[] {
+    const hay = this.searchKeyword(c).toLowerCase();
+    const generic = new Set(['developer', 'engineer', 'software', 'senior', 'junior', 'lead', 'full', 'stack']);
+    return hay
+      .split(/\s+/)
+      .map((w) => w.replace(/[^a-z0-9.+#-]/g, ''))
+      .filter((w) => w.length > 2 && !generic.has(w));
+  }
+
+  private jobMatchesKeyword(
+    title: string,
+    tags: string,
+    jdUrl: string,
+    tokens: string[],
+  ): boolean {
+    if (!tokens.length) return true;
+    const hay = `${title} ${tags} ${jdUrl}`.toLowerCase();
+    return tokens.some((t) => hay.includes(t));
+  }
+
+  private async waitForNaukriSrList(page: Page, keyword: string, timeoutMs: number): Promise<void> {
+    const rootSel = '#listContainer .srp-jobtuple-wrapper, #listContainer article.jobTuple, #listContainer .cust-job-tuple';
+    try {
+      await page.waitForSelector(rootSel, { timeout: timeoutMs });
+    } catch {
+      await page.waitForFunction(
+        ({ kw }: { kw: string }) => {
+          const text = document.body?.innerText ?? '';
+          const slug = kw.toLowerCase().split(/\s+/)[0];
+          return (
+            document.querySelectorAll('div.srp-jobtuple-wrapper, article.jobTuple').length > 0 ||
+            text.toLowerCase().includes(`${slug} developer`) ||
+            text.toLowerCase().includes(slug)
+          );
+        },
+        { kw: keyword },
+        { timeout: timeoutMs },
+      ).catch(() => undefined);
+    }
+    await this.delay(800);
   }
 
   private jobAgeParam(dp: string | null): string {

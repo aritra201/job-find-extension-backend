@@ -124,7 +124,7 @@ export abstract class PlaywrightScraperBase {
   protected async gotoPage(
     page: Page,
     url: string,
-    opts: { timeoutMs?: number; label?: string } = {},
+    opts: { timeoutMs?: number; label?: string; cloudflareMaxMs?: number } = {},
   ): Promise<void> {
     const timeout = opts.timeoutMs ?? 45_000;
     try {
@@ -139,8 +139,27 @@ export abstract class PlaywrightScraperBase {
       }
     }
     await this.stabilizePageAfterNavigation(page);
-    await this.waitForCloudflare(page);
+    await this.waitForCloudflare(page, opts.cloudflareMaxMs ?? 25_000);
     await this.stabilizePageAfterNavigation(page, 10_000);
+  }
+
+  protected async isCloudflareChallengePage(page: Page): Promise<boolean> {
+    try {
+      const title = (await page.title()).toLowerCase();
+      if (title.includes('just a moment') || title.includes('attention required')) {
+        return true;
+      }
+      const hint = await page
+        .evaluate(() => (document.body?.innerText ?? '').slice(0, 320).toLowerCase())
+        .catch(() => '');
+      return (
+        hint.includes('checking your browser') ||
+        hint.includes('verify you are human') ||
+        hint.includes('enable javascript')
+      );
+    } catch {
+      return false;
+    }
   }
 
   /** Job detail pages: shorter waits — full gotoPage() per card was taking minutes. */
@@ -222,14 +241,20 @@ export abstract class PlaywrightScraperBase {
       }
       await this.delay(900);
     }
+    if (await this.isCloudflareChallengePage(page)) {
+      this.logger.warn('Cloudflare challenge still present after wait — page may stay blocked');
+    }
   }
 
   protected async dismissCookieBanner(page: Page): Promise<void> {
     const selectors = [
       'button#onetrust-accept-btn-handler',
+      'button[id*="gdpr" i][id*="accept" i]',
       'button[id*="accept" i]',
+      'button:has-text("Accept All Cookies")',
       'button:has-text("Accept")',
       'button:has-text("Accept all")',
+      'button:has-text("I agree")',
     ];
     for (const sel of selectors) {
       try {

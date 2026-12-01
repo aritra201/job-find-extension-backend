@@ -51,15 +51,45 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
         : {});
       const page = await this.newPage(ctx);
 
-      await this.gotoPage(page, url, { timeoutMs: 40_000, label: 'Indeed search' });
+      this.logger.log('Indeed: warming up homepage for Cloudflare session…');
+      await this.gotoPage(page, `${base}/`, {
+        timeoutMs: 55_000,
+        cloudflareMaxMs: 60_000,
+        label: 'Indeed homepage',
+      });
+      await this.dismissCookieBanner(page);
+      await this.randomDelay(1200, 2200);
+
+      await this.gotoPage(page, url, {
+        timeoutMs: 55_000,
+        cloudflareMaxMs: 60_000,
+        label: 'Indeed search',
+      });
       await this.dismissCookieBanner(page);
 
-      const cardSel = await this.waitForAnySelector(page, IndeedScraper.CARD_WAIT_SELECTORS, 18_000);
+      let cardSel = await this.waitForAnySelector(page, IndeedScraper.CARD_WAIT_SELECTORS, 22_000);
+
+      if (!cardSel && (await this.isCloudflareChallengePage(page))) {
+        this.logger.warn('Indeed: Cloudflare on SERP — reload + extra wait');
+        try {
+          await page.reload({ waitUntil: 'domcontentloaded', timeout: 45_000 });
+        } catch {
+          /* partial load ok */
+        }
+        await this.waitForCloudflare(page, 50_000);
+        await this.dismissCookieBanner(page);
+        await this.randomDelay(1500, 2500);
+        cardSel = await this.waitForAnySelector(page, IndeedScraper.CARD_WAIT_SELECTORS, 25_000);
+      }
+
       if (!cardSel) {
         const title = await page.title();
         const urlNow = page.url();
+        const cf = await this.isCloudflareChallengePage(page);
         this.logger.warn(
-          `Indeed: no job cards (title="${title}", url="${urlNow}" — blocked, consent, or no results)`,
+          cf
+            ? `Indeed: blocked by Cloudflare (title="${title}"). Try again later, run from homelab IP, or use Date posted «All dates» / broader location.`
+            : `Indeed: no job cards (title="${title}", url="${urlNow}" — consent, empty results, or UI change)`,
         );
         return [];
       }

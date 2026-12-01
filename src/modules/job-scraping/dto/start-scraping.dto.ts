@@ -54,8 +54,7 @@ export class StartScrapingDto {
   work_mode?: string;
 
   @IsOptional()
-  @IsString()
-  @MaxLength(50)
+  @IsIn(['full-time', 'part-time', 'contract', 'temporary', 'internship', 'volunteer'])
   employment_type?: string;
 
   /**
