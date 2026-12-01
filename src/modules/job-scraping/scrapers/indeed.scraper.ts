@@ -42,10 +42,10 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
     const url = this.buildUrl(criteria, base);
     this.logger.log(`Indeed → ${url}`);
 
-    const browser = await this.launchIndeedBrowser();
+    const storageState = this.resolveIndeedStorageState();
+    const browser = await this.launchIndeedBrowser(Boolean(storageState));
     try {
       const india = base.includes('in.indeed');
-      const storageState = this.resolveIndeedStorageState();
       const ctx = await this.newContext(
         browser,
         india
@@ -54,23 +54,27 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
               timezoneId: 'Asia/Kolkata',
               acceptLanguage: 'en-IN,en;q=0.9',
               storageState,
+              skipFingerprintPatches: Boolean(storageState),
             }
-          : { storageState },
+          : { storageState, skipFingerprintPatches: Boolean(storageState) },
       );
       const page = await this.newPage(ctx);
 
-      const cfWaitMs = storageState ? 35_000 : 45_000;
-      this.logger.log('Indeed: warming up homepage for Cloudflare session…');
-      await this.gotoPage(page, `${base}/`, {
-        timeoutMs: 50_000,
-        cloudflareMaxMs: cfWaitMs,
-        label: 'Indeed homepage',
-      });
-      await this.dismissCookieBanner(page);
-      await this.randomDelay(1200, 2200);
-
-      if ((await this.isCloudflareChallengePage(page)) && !storageState) {
-        this.logger.warn(this.indeedCloudflareHelp());
+      const cfWaitMs = storageState ? 25_000 : 45_000;
+      if (!storageState) {
+        this.logger.log('Indeed: warming up homepage for Cloudflare session…');
+        await this.gotoPage(page, `${base}/`, {
+          timeoutMs: 50_000,
+          cloudflareMaxMs: cfWaitMs,
+          label: 'Indeed homepage',
+        });
+        await this.dismissCookieBanner(page);
+        await this.randomDelay(1200, 2200);
+        if (await this.isCloudflareChallengePage(page)) {
+          this.logger.warn(this.indeedCloudflareHelp());
+        }
+      } else {
+        this.logger.log('Indeed: using saved cookies — opening search URL directly');
       }
 
       await this.gotoPage(page, url, {
@@ -394,9 +398,26 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
     return map[dp] ?? '';
   }
 
-  private async launchIndeedBrowser(): Promise<import('playwright').Browser> {
+  private async launchIndeedBrowser(withSavedCookies: boolean): Promise<import('playwright').Browser> {
     const headless = this.configService.get<string>('SCRAPER_HEADLESS', 'true') !== 'false';
-    const channel = this.configService.get<string>('SCRAPER_CHROME_CHANNEL', 'chrome');
+    const channel = this.configService.get<string>('SCRAPER_CHROME_CHANNEL', 'chrome')?.trim();
+
+    if (withSavedCookies) {
+      const { chromium } = await import('playwright');
+      const args = ['--disable-blink-features=AutomationControlled'];
+      const launchBase = { headless, args };
+      if (channel) {
+        try {
+          return await chromium.launch({ ...launchBase, channel });
+        } catch (err) {
+          this.logger.warn(
+            `Indeed: Chrome channel "${channel}" unavailable (${err instanceof Error ? err.message : String(err)}). Install Google Chrome on the server or run: npx playwright install chrome`,
+          );
+        }
+      }
+      return await chromium.launch(launchBase);
+    }
+
     return this.launchChromium({ headless, channel });
   }
 
@@ -414,8 +435,8 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
 
   private indeedCloudflareHelp(): string {
     return (
-      'Set INDEED_STORAGE_STATE_PATH to a Playwright storage JSON (cookies after you pass Cloudflare in real Chrome). ' +
-      'Run once: node scripts/save-indeed-storage-state.mjs — optional SCRAPER_HEADLESS=false and SCRAPER_CHROME_CHANNEL=chrome.'
+      'Re-run node scripts/save-indeed-storage-state.mjs on the SAME machine as the scraper (or re-copy the file), pass Cloudflare on a job search, then save. ' +
+      'Server: install Google Chrome (apt) and set SCRAPER_CHROME_CHANNEL=chrome — bundled Chromium cannot reuse cf_clearance cookies.'
     );
   }
 }

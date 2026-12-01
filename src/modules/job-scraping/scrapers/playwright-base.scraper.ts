@@ -36,6 +36,8 @@ export abstract class PlaywrightScraperBase {
       timezoneId?: string;
       acceptLanguage?: string;
       storageState?: string;
+      /** Skip addInitScript when reusing real-browser cookies (Cloudflare binding). */
+      skipFingerprintPatches?: boolean;
     } = {},
   ): Promise<BrowserContext> {
     const locale    = opts.locale         ?? 'en-US';
@@ -53,6 +55,10 @@ export abstract class PlaywrightScraperBase {
       },
       ...(opts.storageState ? { storageState: opts.storageState } : {}),
     });
+
+    if (opts.skipFingerprintPatches) {
+      return ctx;
+    }
 
     // Extra patches on top of stealth plugin
     await ctx.addInitScript(() => {
