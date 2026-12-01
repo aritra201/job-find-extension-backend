@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as path from 'path';
+
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { ScraperAdapter, ScraperCriteria, RawScrapedJob } from './scraper.interface';
@@ -39,30 +42,40 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
     const url = this.buildUrl(criteria, base);
     this.logger.log(`Indeed → ${url}`);
 
-    const browser = await this.launchBrowser();
+    const browser = await this.launchIndeedBrowser();
     try {
       const india = base.includes('in.indeed');
-      const ctx = await this.newContext(browser, india
-        ? {
-            locale: 'en-IN',
-            timezoneId: 'Asia/Kolkata',
-            acceptLanguage: 'en-IN,en;q=0.9',
-          }
-        : {});
+      const storageState = this.resolveIndeedStorageState();
+      const ctx = await this.newContext(
+        browser,
+        india
+          ? {
+              locale: 'en-IN',
+              timezoneId: 'Asia/Kolkata',
+              acceptLanguage: 'en-IN,en;q=0.9',
+              storageState,
+            }
+          : { storageState },
+      );
       const page = await this.newPage(ctx);
 
+      const cfWaitMs = storageState ? 35_000 : 45_000;
       this.logger.log('Indeed: warming up homepage for Cloudflare session…');
       await this.gotoPage(page, `${base}/`, {
-        timeoutMs: 55_000,
-        cloudflareMaxMs: 60_000,
+        timeoutMs: 50_000,
+        cloudflareMaxMs: cfWaitMs,
         label: 'Indeed homepage',
       });
       await this.dismissCookieBanner(page);
       await this.randomDelay(1200, 2200);
 
+      if ((await this.isCloudflareChallengePage(page)) && !storageState) {
+        this.logger.warn(this.indeedCloudflareHelp());
+      }
+
       await this.gotoPage(page, url, {
-        timeoutMs: 55_000,
-        cloudflareMaxMs: 60_000,
+        timeoutMs: 50_000,
+        cloudflareMaxMs: cfWaitMs,
         label: 'Indeed search',
       });
       await this.dismissCookieBanner(page);
@@ -70,13 +83,17 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
       let cardSel = await this.waitForAnySelector(page, IndeedScraper.CARD_WAIT_SELECTORS, 22_000);
 
       if (!cardSel && (await this.isCloudflareChallengePage(page))) {
+        if (!storageState) {
+          this.logger.warn(this.indeedCloudflareHelp());
+          return [];
+        }
         this.logger.warn('Indeed: Cloudflare on SERP — reload + extra wait');
         try {
           await page.reload({ waitUntil: 'domcontentloaded', timeout: 45_000 });
         } catch {
           /* partial load ok */
         }
-        await this.waitForCloudflare(page, 50_000);
+        await this.waitForCloudflare(page, 40_000);
         await this.dismissCookieBanner(page);
         await this.randomDelay(1500, 2500);
         cardSel = await this.waitForAnySelector(page, IndeedScraper.CARD_WAIT_SELECTORS, 25_000);
@@ -86,9 +103,11 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
         const title = await page.title();
         const urlNow = page.url();
         const cf = await this.isCloudflareChallengePage(page);
+        const blocked =
+          title.toLowerCase().includes('blocked') || title.toLowerCase().includes('just a moment');
         this.logger.warn(
-          cf
-            ? `Indeed: blocked by Cloudflare (title="${title}"). Try again later, run from homelab IP, or use Date posted «All dates» / broader location.`
+          cf || blocked
+            ? `Indeed: blocked by bot protection (title="${title}"). ${this.indeedCloudflareHelp()}`
             : `Indeed: no job cards (title="${title}", url="${urlNow}" — consent, empty results, or UI change)`,
         );
         return [];
@@ -373,5 +392,30 @@ export class IndeedScraper extends PlaywrightScraperBase implements ScraperAdapt
       '30d': '14',
     };
     return map[dp] ?? '';
+  }
+
+  private async launchIndeedBrowser(): Promise<import('playwright').Browser> {
+    const headless = this.configService.get<string>('SCRAPER_HEADLESS', 'true') !== 'false';
+    const channel = this.configService.get<string>('SCRAPER_CHROME_CHANNEL', 'chrome');
+    return this.launchChromium({ headless, channel });
+  }
+
+  private resolveIndeedStorageState(): string | undefined {
+    const raw = this.configService.get<string>('INDEED_STORAGE_STATE_PATH')?.trim();
+    if (!raw) return undefined;
+    const resolved = path.isAbsolute(raw) ? raw : path.join(process.cwd(), raw);
+    if (!fs.existsSync(resolved)) {
+      this.logger.warn(`INDEED_STORAGE_STATE_PATH not found: ${resolved}`);
+      return undefined;
+    }
+    this.logger.log(`Indeed: loading cookies from ${resolved}`);
+    return resolved;
+  }
+
+  private indeedCloudflareHelp(): string {
+    return (
+      'Set INDEED_STORAGE_STATE_PATH to a Playwright storage JSON (cookies after you pass Cloudflare in real Chrome). ' +
+      'Run once: node scripts/save-indeed-storage-state.mjs — optional SCRAPER_HEADLESS=false and SCRAPER_CHROME_CHANNEL=chrome.'
+    );
   }
 }

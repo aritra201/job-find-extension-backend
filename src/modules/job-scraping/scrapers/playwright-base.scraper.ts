@@ -26,22 +26,17 @@ export abstract class PlaywrightScraperBase {
   }
 
   protected async launchBrowser(): Promise<Browser> {
-    return chromiumExtra.launch({
-      headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-blink-features=AutomationControlled',
-        '--disable-infobars',
-        '--window-size=1280,800',
-        '--disable-dev-shm-usage',
-      ],
-    }) as unknown as Browser;
+    return this.launchChromium({ headless: true });
   }
 
   protected async newContext(
     browser: Browser,
-    opts: { locale?: string; timezoneId?: string; acceptLanguage?: string } = {},
+    opts: {
+      locale?: string;
+      timezoneId?: string;
+      acceptLanguage?: string;
+      storageState?: string;
+    } = {},
   ): Promise<BrowserContext> {
     const locale    = opts.locale         ?? 'en-US';
     const timezone  = opts.timezoneId     ?? 'Asia/Kolkata';
@@ -56,6 +51,7 @@ export abstract class PlaywrightScraperBase {
       extraHTTPHeaders: {
         'Accept-Language': acceptLang,
       },
+      ...(opts.storageState ? { storageState: opts.storageState } : {}),
     });
 
     // Extra patches on top of stealth plugin
@@ -243,6 +239,39 @@ export abstract class PlaywrightScraperBase {
     }
     if (await this.isCloudflareChallengePage(page)) {
       this.logger.warn('Cloudflare challenge still present after wait — page may stay blocked');
+    }
+  }
+
+  protected async launchChromium(opts: {
+    headless?: boolean;
+    channel?: string;
+  } = {}): Promise<Browser> {
+    const headless = opts.headless ?? true;
+    const launchOpts: Parameters<typeof chromiumExtra.launch>[0] = {
+      headless,
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-blink-features=AutomationControlled',
+        '--disable-infobars',
+        '--window-size=1280,800',
+        '--disable-dev-shm-usage',
+      ],
+    };
+    if (opts.channel?.trim()) {
+      launchOpts.channel = opts.channel.trim();
+    }
+    try {
+      return (await chromiumExtra.launch(launchOpts)) as unknown as Browser;
+    } catch (err) {
+      if (launchOpts.channel) {
+        this.logger.warn(
+          `Chromium channel "${launchOpts.channel}" unavailable (${err instanceof Error ? err.message : String(err)}) — using bundled Chromium`,
+        );
+        delete launchOpts.channel;
+        return (await chromiumExtra.launch(launchOpts)) as unknown as Browser;
+      }
+      throw err;
     }
   }
 
